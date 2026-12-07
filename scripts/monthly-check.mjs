@@ -161,6 +161,62 @@ const gt = tieGst(g, [m], [{ date: '2026-08-19', accounts: [{ no: '2001000011', 
 is('fees by kind = the sub-account\'s monthly statement: commission, exchange fee, NFA + bank', gt.lines.slice(0, 3).map((l) => [l.got, l.want, l.ok]), [[-84, -84, true], [-305.98, -305.98, true], [-57.4, -57.4, true]]);
 is('each day\'s fees against the daily statement: a day that differs is named', [gt.lines[3].ok, gt.lines[3].note], [false, '2026-08-21 0011: invoice commission 311.5 / fees -300.05, daily 311.5 / -300']);
 
+/*
+ * November 2026's invoice, cell for cell as Orient sent it.
+ *
+ * Every line of it was rejected as "a fee line with no date or description", because the
+ * Description column was matched against the per-trade charges only and the standing monthly
+ * ones were not in that list. None survived, so the reader then ALSO reported that the invoice
+ * had no fee lines at all — three named charges on screen and a flat denial underneath them.
+ *
+ * Note the shape: these lines carry no Exchange cell, and only the first carries a date, so the
+ * two below inherit it. Taken from the real file rather than invented.
+ */
+const novFee = (y, date, descr, amt, sgd) =>
+  [y, [...(date ? [[date, 51.8]] : []), [descr, 130.5], ['Zero-rated', 250.5], ['FUT', 351], ['USD', 563.3],
+       [amt, 693.2], ['0.00', 806.8], [sgd, 897.2], ['0.00', 1010.8], ['1.2895500', 1083.7]]];
+const novLines = linesFromItems([page([
+  [1500, [['TAX INVOICE', 762]]],
+  [1480, [['TEST TRADER', 138], ['Account Number :', 762], ['100305', 1092]]],
+  [1470, [['Statement Period :', 762], ['Nov‑26', 1093]]],
+  [1460, [['Date :', 762], ['30‑11‑26', 1083]]],
+  [1450, [['Invoice Number :', 762], ['OFIS 2026‑11‑00153', 1013]]],
+  [1440, [['SUMMARY', 48]]],
+  [1430, [['Product', 52], ['Tax Group', 147], ['Exchange', 265], ['CCY', 388], ['Original Amount', 513], ['Original GST Amount', 624], ['SGD Amount', 801], ['SGD GST Amount', 911], ['Total in SGD', 1070]]],
+  [1420, [['FUT', 52], ['Zero‑rated', 147], ['USD', 388], ['740.00', 566], ['0.00', 712], ['954.27', 834], ['0.00', 979], ['954.27', 1101]]],
+  [1400, [['ACCOUNT NUMBER : 1003050011', 48]]],
+  novFee(1390, '24/11/26', 'MAP FEES', '100.00', '128.96'),
+  novFee(1380, null, 'MKT DATA-CME', '40.00', '51.58'),
+  novFee(1370, null, 'PLATFORM FEE-TT', '600.00', '773.73'),
+])]);
+const nov = readGstInvoice(novLines);
+is('November\'s invoice reads with no complaints', nov.problems, []);
+is('…all three standing charges are read', nov.fees.map((f) => [f.type, f.amount]),
+   [['MAP FEES', -100], ['MKT DATA-CME', -40], ['PLATFORM FEE-TT', -600]]);
+is('…they come to the 740 the summary box states', nov.fees.reduce((t, f) => t + f.amount, 0), -740);
+is('…and the two lines with no date of their own take the date above them',
+   [...new Set(nov.fees.map((f) => f.date))], ['2026-11-24']);
+is('…against its own summary box, it ties', checkGst(nov), []);
+is('the market-data feed\'s exchange does not change what it is',
+   readGstInvoice(linesFromItems([page([
+     [1500, [['TAX INVOICE', 762]]], [1480, [['Account Number :', 762], ['100305', 1092]]],
+     [1400, [['ACCOUNT NUMBER : 1003050011', 48]]],
+     novFee(1390, '24/11/26', 'MKT DATA-ICE', '40.00', '51.58'),
+   ])])).fees.map((f) => f.type), ['MKT DATA-ICE']);
+
+// A charge Orient has not sent before is still reported rather than guessed at — that is the
+// behaviour that surfaced this bug, and it is worth keeping.
+{
+  const odd = readGstInvoice(linesFromItems([page([
+    [1500, [['TAX INVOICE', 762]]], [1480, [['Account Number :', 762], ['100305', 1092]]],
+    [1400, [['ACCOUNT NUMBER : 1003050011', 48]]],
+    novFee(1390, '24/11/26', 'SOME NEW CHARGE', '12.00', '15.47'),
+  ])]));
+  is('an unknown description is reported, not guessed', odd.fees, []);
+  is('…by name', /SOME NEW CHARGE/.test(odd.problems[0]), true);
+  is('…and the reader does not then deny the line exists', odd.problems.filter((p) => /No fee lines found/.test(p)), []);
+}
+
 // ---------- The group against its sub-accounts ----------
 const sub0000 = { account: '2001000000', month: '2026-08', summary: { ending: 70050, totalEquity: 70050, im: 0, excess: 70050, commission: 0 } };
 const grp = { account: '200100', month: '2026-08', summary: { ending: 87805.02, totalEquity: 45420.02, im: 48135.03, excess: -2715.01, commission: -84 } };

@@ -268,6 +268,25 @@ export const restoreLines = (kept) => (kept || []).map((l) => ({ ...l, text: l.c
  */
 export const isGstInvoice = (lines) => lines.some((l) => /^TAX INVOICE$/.test(l.text.trim()));
 
+/*
+ * What Orient writes in the GST invoice's Description column.
+ *
+ * This list was the per-trade charges only, and the standing monthly ones — the TT platform
+ * fee, the market-data feeds and MAP — were simply not in it. So every line of November's
+ * invoice was rejected as "a fee line with no date or description", and because none survived,
+ * the reader then also said no fee lines existed at all: three named charges on screen and a
+ * flat denial beneath them.
+ *
+ * The exchange suffix is deliberately outside the match — MKT DATA-CME and MKT DATA-ICE are the
+ * same kind of charge — exactly as categoryOfJournalCode() treats the same codes in charges.js.
+ * The two read the same vocabulary from different documents: the Journal Record names these
+ * charges daily, this invoice names them monthly.
+ *
+ * Anything NOT matched here is still reported rather than guessed at, which is the behaviour
+ * that surfaced this in the first place and is worth keeping.
+ */
+export const GST_DESCRIPTION = /^(Commission|Exchange Fee|NFA|BANK CHARGES|GST|Interest|MAP\s*FEES?|MKT\s*DATA|MARKET\s*DATA|PLATFORM\s*FEE)/i;
+
 export function readGstInvoice(lines) {
   const all = lines.map((l) => l.text).join("\n");
   const acct = /Account Number\s*:\s+(\d+)/.exec(all);
@@ -281,7 +300,7 @@ export function readGstInvoice(lines) {
     invoice: inv ? inv[1].trim() : null,
     fees: [], problems: [],
   };
-  let sub = null, date = null, type = null, inSummary = false;
+  let sub = null, date = null, type = null, inSummary = false, unread = 0;
   out.summaryTotal = 0;
   for (const l of lines) {
     const c = l.cells.map((x) => x.str);
@@ -299,14 +318,20 @@ export function readGstInvoice(lines) {
     const rate = money(c[c.length - 1]), orig = money(c[c.length - 5]), ccy = c[c.length - 6];
     if (rate === null || orig === null || !/^[A-Z]{3}$/.test(ccy)) continue;
     if (/^\d{2}\/\d{2}\/\d{2}$/.test(c[0])) date = c[0];
-    const named = c.find((x) => /^(Commission|Exchange Fee|NFA|BANK CHARGES|GST|Interest)/i.test(x));
+    const named = c.find((x) => GST_DESCRIPTION.test(x));
     if (named) type = named;
-    if (!date || !type) { out.problems.push(`GST statement: a fee line with no date or description ("${l.text}").`); continue; }
+    if (!date || !type) { unread++; out.problems.push(`GST statement: a fee line with no date or description ("${l.text}").`); continue; }
     const [d, mo, y] = date.split("/");
     out.fees.push({ account: sub, date: `20${y}-${mo}-${d}`, type, ccy, amount: -orig });
   }
   if (!out.account) out.problems.push("No account number found on the GST statement.");
-  if (!out.fees.length) out.problems.push("No fee lines found on the GST statement.");
+  /*
+   * Only when there was nothing to read. Saying "no fee lines found" after already listing the
+   * lines that could not be read is a contradiction — it was on screen under November's invoice,
+   * three named charges and then a flat denial that any existed — and it sends somebody looking
+   * for a missing page rather than at the line that failed.
+   */
+  if (!out.fees.length && !unread) out.problems.push("No fee lines found on the GST statement.");
   return out;
 }
 
