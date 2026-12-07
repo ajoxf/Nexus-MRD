@@ -224,6 +224,37 @@ export const subAccount = (sub, group) => {
   const s = plainAccount(sub), g = plainAccount(group);
   return /^\d{1,4}$/.test(s) && /^\d+$/.test(g) ? g + s.padStart(4, "0") : s;
 };
+
+/*
+ * Which of a day's statements is the group's, given the account numbers on them.
+ *
+ * The group is the number every other one starts with — Orient numbers a sub-account as the
+ * group's number with four digits on the end. That relationship is the test, NOT the length of
+ * the number, because the two kinds of statement write a sub-account differently: a DAILY zip
+ * names it in full ("1003050011") and a MONTHLY one names it short ("0011"). A rule of
+ * "longer than four characters is the group" reads the monthly pair correctly and gets every
+ * daily one backwards — which is what it did: all three of a day's statements were taken for
+ * group statements, so none of them folded underneath one.
+ *
+ * Returns null when there is no group among them — a day where only the sub-accounts' zips are
+ * open is a real case, and it has no head row to fold into.
+ */
+export function groupAccountOf(accounts) {
+  const uniq = [...new Set((accounts || []).map((a) => plainAccount(a)).filter(Boolean))];
+  /*
+   * Orient has written a sub-account BOTH ways over time — "0011" on the older zips and
+   * "1003050011" on the newer ones — and both turn up in one trader's history. A bare four
+   * digits is a sub-account's short code either way: it is never a group's number, which is
+   * six. Set those aside first, and whatever is left is judged on the prefix relationship.
+   */
+  const full = uniq.filter((a) => !/^\d{4}$/.test(a)).sort((a, b) => a.length - b.length || a.localeCompare(b));
+  if (!full.length) return null;          // only short sub-account codes: no group statement open
+  const [head, ...rest] = full;
+  // With others present, the group is the one they are all extensions of.
+  if (rest.length) return rest.every((a) => a.startsWith(head) && a.length > head.length) ? head : null;
+  // On its own, only a number shaped like a group's is one; a lone sub-account's zip is not.
+  return head.length <= 6 ? head : null;
+}
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // 202612 → "Dec26"
 export const monthLabel = (yyyymm) => { const m = /^(\d{4})(\d{2})$/.exec(String(yyyymm || "")); return m && +m[2] >= 1 && +m[2] <= 12 ? `${MONTHS[+m[2] - 1]}${m[1].slice(2)}` : String(yyyymm || ""); };

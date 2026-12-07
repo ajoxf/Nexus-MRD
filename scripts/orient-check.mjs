@@ -1,5 +1,5 @@
 import Papa from 'papaparse';
-import { readFinancialSummary, checkAccount, checkFamily, mainAccount, checkCarryOver, isFinancialSummary, COLUMNS, readOpenPositions, positionsOf, impliedSize, checkPositionsAgainstSummary, plainAccount, monthLabel, isOpenPosition } from '../src/lib/orient.js';
+import { readFinancialSummary, checkAccount, checkFamily, mainAccount, checkCarryOver, isFinancialSummary, COLUMNS, readOpenPositions, positionsOf, impliedSize, checkPositionsAgainstSummary, plainAccount, monthLabel, isOpenPosition, groupAccountOf } from '../src/lib/orient.js';
 let fail = 0;
 const eq = (name, got, want) => {
   const ok = JSON.stringify(got) === JSON.stringify(want);
@@ -171,6 +171,38 @@ eq('finds the Open Position file', ['Open Position.csv', 'Financial Summary - 1 
 
 eq('finds the Financial Summary among the zip\'s files', ['Open Position.csv', 'Financial Summary - 100305 - 20261001.csv', 'x.pdf'].filter(isFinancialSummary), ['Financial Summary - 100305 - 20261001.csv']);
 eq('every Orient column is expected', Object.keys(COLUMNS).length, 25);
+
+/* ---------------------------------------------------------------------------
+ * Which of a day's statements is the group's.
+ *
+ * The Statements tab decided this by the LENGTH of the account number, which reads
+ * the monthly pair correctly and gets every daily one backwards: a daily zip names a
+ * sub-account in full ("1003050011") and a monthly one names it short ("0011"). So all
+ * three of a day's statements counted as group statements and none of them folded.
+ * ------------------------------------------------------------------------- */
+eq('a daily set: the group is the number the others extend',
+  groupAccountOf(['1003050000', '1003050011', '100305']), '100305');
+eq('…and it is not decided by which number is longest',
+  groupAccountOf(['1003050011', '100305', '1003050000']), '100305');
+/*
+ * Orient has written a sub-account both ways over time — "0011" on the older daily zips and
+ * "1003050011" on the newer ones — and one trader's history holds both. Handling only the new
+ * form would have fixed the recent days and unfolded every older one.
+ */
+eq('the older daily form, where a sub-account is four digits',
+  groupAccountOf(['0000', '0011', '100305']), '100305');
+eq('…one sub-account written short', groupAccountOf(['0011', '100305']), '100305');
+eq('both forms on the same day', groupAccountOf(['0000', '1003050011', '100305']), '100305');
+eq('short codes only: no group statement open that day', groupAccountOf(['0000', '0011']), null);
+eq('a lone short sub-account code is not a group', groupAccountOf(['0011']), null);
+eq('sub-accounts only, no group statement open that day', groupAccountOf(['1003050000', '1003050011']), null);
+eq('the group on its own', groupAccountOf(['100305']), '100305');
+eq('a lone sub-account statement is not a group', groupAccountOf(['1003050011']), null);
+eq('dashes in the number do not change the answer', groupAccountOf(['1-00305', '1003050011']), '100305');
+eq('duplicates of the same statement do not', groupAccountOf(['100305', '100305', '1003050011']), '100305');
+eq('nothing at all', [groupAccountOf([]), groupAccountOf(null), groupAccountOf([null, ''])], [null, null, null]);
+eq('two unrelated groups is not a family, so neither is the head',
+  groupAccountOf(['100305', '200100']), null);
 
 console.log(fail ? `\n${fail} FAILED` : '\nall passed');
 process.exit(fail ? 1 : 0);
