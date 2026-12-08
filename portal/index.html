@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Nexus: trading and risk software for spread and relative-value desks. RAMP, FIX Desk, MT5 Desk and Spread Desk.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Crect width='26' height='26' rx='4' fill='%230F1E33'/%3E%3Cpath d='M5 17 L9 11 L13 15 L17 7 L21 12' fill='none' stroke='%2386B9F6' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style>
+<title>Nexus Trading Systems</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Layout: a product site in RAMP navy. Hero with a layered composition of three real screens,
+   a four-card product index, then one gallery section per product (tabs + large frame + caption),
+   platform diagram, principles, contact. */
+:root{
+  --paper:#F1F3F7; --card:#FFFFFF; --ink:#12233B; --muted:#56637A; --line:#D7DDE6;
+  --accent:#1F6FD1; --tint:#E6EBF3; --stage:#DCE3EE;
+  --hero:#0F1E33; --hero-2:#16294A; --hero-ink:#EDF2F9; --hero-muted:#9DADC5; --hero-line:#263B5D; --hero-accent:#86B9F6;
+  --ok:#1E7A55; --warn:#A86A12;
+  --shadow:0 18px 50px rgba(15,30,51,.16);
+  --f-display:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif;
+  --f-body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --f-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --paper:#0B1524; --card:#111E33; --ink:#E5EBF4; --muted:#9BA9BF; --line:#22334E;
+  --accent:#62A5F2; --tint:#16253C; --stage:#0E1A2C;
+  --hero:#07101D; --hero-2:#0D1B30; --hero-ink:#EDF2F9; --hero-muted:#8B9BB4; --hero-line:#1B2D49; --hero-accent:#86B9F6;
+  --ok:#4CC08E; --warn:#E0A84A; --shadow:0 18px 50px rgba(0,0,0,.45); color-scheme:dark}}
+:root[data-theme="dark"]{
+  --paper:#0B1524; --card:#111E33; --ink:#E5EBF4; --muted:#9BA9BF; --line:#22334E;
+  --accent:#62A5F2; --tint:#16253C; --stage:#0E1A2C;
+  --hero:#07101D; --hero-2:#0D1B30; --hero-ink:#EDF2F9; --hero-muted:#8B9BB4; --hero-line:#1B2D49; --hero-accent:#86B9F6;
+  --ok:#4CC08E; --warn:#E0A84A; --shadow:0 18px 50px rgba(0,0,0,.45); color-scheme:dark}
+
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+body{background:var(--paper);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.6}
+.wrap{max-width:1200px;margin:0 auto;padding-left:max(20px,env(safe-area-inset-left,0px));padding-right:max(20px,env(safe-area-inset-right,0px))}
+h1,h2,h3{font-family:var(--f-display);text-wrap:balance;margin:0;line-height:1.08}
+p{margin:0}
+.eyebrow{font-family:var(--f-mono);font-size:.74rem;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+button{font:inherit;color:inherit}
+
+/* nav */
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:30;background:var(--hero)}
+.nav{background:color-mix(in srgb,var(--hero) 92%,transparent);backdrop-filter:blur(8px);color:var(--hero-ink);position:sticky;top:env(safe-area-inset-top,0px);z-index:20;border-bottom:1px solid var(--hero-line)}
+.nav .wrap{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-block:13px}
+.mark{display:flex;align-items:center;gap:10px;font-family:var(--f-display);font-weight:700;font-size:1.1rem;letter-spacing:.08em;color:var(--hero-ink);text-decoration:none}
+.mark svg{display:block}
+.links{display:flex;gap:24px;font-size:.88rem}
+.links a{color:var(--hero-muted);text-decoration:none}
+.links a:hover{color:var(--hero-ink)}
+
+/* hero */
+.hero{background:radial-gradient(1200px 500px at 85% 0%,var(--hero-2),transparent 70%),var(--hero);color:var(--hero-ink);overflow:hidden}
+.hero .wrap{padding-block:5rem 0}
+.hero-copy{max-width:780px}
+.hero h1{font-size:clamp(2.5rem,5.8vw,4.5rem);font-weight:600;letter-spacing:-.015em}
+.hero h1 em{font-style:normal;color:var(--hero-accent)}
+.lede{margin-top:1.4rem;max-width:40em;color:var(--hero-muted);font-size:1.12rem}
+.cta{display:flex;gap:12px;flex-wrap:wrap;margin-top:2rem}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:5px;font-weight:500;font-size:.95rem;text-decoration:none}
+.btn.primary{background:var(--hero-accent);color:#0B1626}
+.btn.ghost{border:1px solid var(--hero-line);color:var(--hero-ink)}
+.btn:hover{filter:brightness(1.08)}
+
+.composition{position:relative;margin-top:4rem;aspect-ratio:1200/560;max-width:100%}
+.composition .frame{position:absolute;box-shadow:0 30px 80px rgba(0,0,0,.45)}
+.c-main{left:0;top:0;width:74%}
+.c-side{right:0;top:8%;width:21%}
+.c-low{right:6%;top:52%;width:52%}
+.composition .frame{border-color:var(--hero-line)}
+
+/* browser frame */
+.frame{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;min-width:0}
+.frame-bar{display:flex;align-items:center;gap:6px;padding:8px 12px;background:var(--tint);border-bottom:1px solid var(--line)}
+.frame-bar i{width:9px;height:9px;border-radius:50%;background:var(--line);flex:none}
+.frame-bar span{margin-left:8px;font-family:var(--f-mono);font-size:.7rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.frame img{display:block;width:100%;height:auto;max-width:100%}
+
+/* index */
+.index{background:var(--paper);padding-block:4.5rem 1rem}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}
+.pcard{display:grid;gap:12px;padding:22px;background:var(--card);border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--ink);transition:transform .15s,box-shadow .15s;min-width:0}
+.pcard:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
+.pcard .tag{font-family:var(--f-mono);font-size:.7rem;color:var(--accent);letter-spacing:.06em;text-transform:uppercase}
+.pcard h3{font-size:1.45rem;font-weight:600}
+.pcard p{color:var(--muted);font-size:.92rem}
+.pcard .more{font-size:.85rem;color:var(--accent);margin-top:auto}
+
+/* product */
+.product{padding-block:5rem;border-bottom:1px solid var(--line)}
+.p-head{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:48px;align-items:end;margin-bottom:2.25rem}
+.p-title{display:grid;gap:12px}
+.p-title .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.p-title h2{font-size:clamp(2.1rem,4vw,3rem);font-weight:600}
+.venue{font-family:var(--f-mono);font-size:.8rem;color:var(--accent)}
+.status{font-family:var(--f-mono);font-size:.68rem;letter-spacing:.06em;text-transform:uppercase;padding:3px 8px;border-radius:3px;border:1px solid currentColor;white-space:nowrap}
+.status.live{color:var(--ok)} .status.build{color:var(--warn)} .status.paper{color:var(--accent)}
+.p-head > p{color:var(--muted);font-size:1.03rem}
+
+.gallery{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:28px;align-items:start}
+.stage{background:var(--stage);border-radius:10px;padding:clamp(12px,2.4vw,28px);min-width:0}
+.stage .frame{box-shadow:var(--shadow);cursor:zoom-in;margin-inline:auto}
+.stage .frame.tall{max-width:320px}
+.stage-cap{display:flex;justify-content:space-between;gap:12px;margin-top:12px;font-family:var(--f-mono);font-size:.72rem;color:var(--muted);flex-wrap:wrap}
+.tabs{display:grid;gap:6px;min-width:0}
+.tab{display:grid;gap:3px;text-align:left;padding:13px 15px;border:1px solid transparent;border-radius:7px;background:none;cursor:pointer}
+.tab b{font-weight:600;font-size:.98rem}
+.tab span{color:var(--muted);font-size:.86rem;line-height:1.45}
+.tab:hover{background:var(--tint)}
+.tab[aria-selected="true"]{background:var(--card);border-color:var(--line);box-shadow:inset 3px 0 0 var(--accent)}
+.feats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;margin-top:2.25rem}
+.feat{border-top:1px solid var(--line);padding-top:12px;font-size:.92rem;color:var(--muted)}
+.feat b{display:block;color:var(--ink);font-weight:600;margin-bottom:2px}
+
+/* platform */
+.band{background:var(--card);border-block:1px solid var(--line)}
+.section{padding-block:5rem}
+.section-head{max-width:720px;margin-bottom:2.75rem}
+.section-head h2{font-size:clamp(1.9rem,3.6vw,2.6rem);font-weight:600;margin-top:.6rem}
+.section-head p{color:var(--muted);margin-top:.9rem}
+.flow{overflow-x:auto}
+.flow svg{display:block;min-width:760px;width:100%;height:auto}
+.flow text{font-family:var(--f-mono)}
+
+.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:28px;border-top:2px solid var(--ink);padding-top:28px}
+.pr{display:grid;gap:10px;align-content:start;min-width:0}
+.pr .n{font-family:var(--f-mono);font-size:.72rem;color:var(--accent)}
+.pr h3{font-size:1.2rem;font-weight:600}
+.pr p{color:var(--muted);font-size:.95rem}
+
+/* contact */
+.contact{background:var(--hero);color:var(--hero-ink)}
+.contact .wrap{padding-block:5rem;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:56px}
+.contact h2{font-size:clamp(1.9rem,3.6vw,2.6rem);font-weight:600}
+.contact p{color:var(--hero-muted);margin-top:1rem;max-width:32em}
+.topics{list-style:none;margin:0;padding:0}
+.topics li{padding:15px 0;border-bottom:1px solid var(--hero-line);display:flex;justify-content:space-between;gap:16px}
+.topics li span:last-child{font-family:var(--f-mono);font-size:.74rem;color:var(--hero-muted);white-space:nowrap;padding-top:3px}
+footer{background:var(--hero);color:var(--hero-muted);font-size:.8rem;border-top:1px solid var(--hero-line)}
+footer .wrap{padding-block:28px;display:grid;gap:10px}
+footer .row{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-family:var(--f-mono);font-size:.74rem}
+footer p{max-width:70em}
+
+/* lightbox */
+dialog.lb{border:0;padding:0;background:transparent;max-width:min(96vw,1800px);max-height:94vh;overflow:auto}
+dialog.lb::backdrop{background:rgba(5,10,20,.86)}
+dialog.lb img{display:block;max-width:100%;height:auto;border-radius:6px;cursor:zoom-out}
+dialog.lb .lb-cap{color:#EDF2F9;font-family:var(--f-mono);font-size:.75rem;margin-top:10px}
+.lb-close{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));right:calc(14px + env(safe-area-inset-right,0px));background:#EDF2F9;color:#0F1E33;border:0;border-radius:50%;width:38px;height:38px;font-size:1.2rem;cursor:pointer}
+
+@media (max-width:980px){
+  .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .gallery{grid-template-columns:minmax(0,1fr)}
+  .tabs{grid-template-columns:repeat(auto-fill,minmax(180px,1fr));order:-1}
+  .tab span{display:none}
+  .feats,.grid4{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .p-head{grid-template-columns:minmax(0,1fr);gap:16px}
+}
+@media (max-width:760px){
+  .links{display:none}
+  .composition{aspect-ratio:auto}
+  .composition .frame{position:static;width:100%}
+  .c-side,.c-low{display:none}
+  .contact .wrap{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:520px){
+  .cards,.feats,.grid4{grid-template-columns:minmax(0,1fr)}
+  .tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+</style>
+
+</head>
+<body>
+<nav class="nav">
+  <div class="wrap">
+    <a class="mark" href="#top">
+      <svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="3" fill="none" stroke="#86B9F6" stroke-width="1.5"/><path d="M5 17 L9 11 L13 15 L17 7 L21 12" fill="none" stroke="#EDF2F9" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>
+      NEXUS
+    </a>
+    <div class="links"><a href="#ramp">RAMP</a><a href="#fix">FIX Desk</a><a href="#mt5">MT5 Desk</a><a href="#spread">Spread Desk</a><a href="#contact">Contact</a></div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div class="hero-copy">
+      <p class="eyebrow" style="color:var(--hero-muted)">Trading &amp; risk software</p>
+      <h1 style="margin-top:.9rem">Professional tools for <em>spread and relative-value</em> trading desks.</h1>
+      <p class="lede">Nexus is a suite of four systems I designed and built. They cover futures over FIX, MetaTrader&nbsp;5 and crypto on OKX, and RAMP, the risk and margin platform that brings them onto one screen.</p>
+      <div class="cta"><a class="btn primary" href="#products">See the products</a><a class="btn ghost" href="#contact">Get in touch</a></div>
+    </div>
+    <div class="composition" aria-label="Screens from Nexus RAMP, FIX Desk and MT5 Desk">
+      <div class="frame c-main"><div class="frame-bar"><i></i><i></i><i></i><span>Nexus RAMP · Positions</span></div><img src="img/ramp-positions.webp" width="2000" height="1250" alt="Nexus RAMP positions screen"></div>
+      <div class="frame c-low"><div class="frame-bar"><i></i><i></i><i></i><span>Nexus FIX Desk · Trading desk</span></div><img src="img/fix-desk.webp" width="2000" height="694" alt="FIX Desk desk"></div>
+      <div class="frame c-side"><div class="frame-bar"><i></i><i></i><i></i><span>MT5 Desk · Ladder</span></div><img src="img/mt5-ladder.webp" width="788" height="1744" alt="MT5 Desk spread ladder"></div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="index" id="products">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">The suite</p>
+        <h2>Four products, built to one standard</h2>
+        <p>Each tool connects to a different market. All of them share the same engineering: a book that survives a restart, careful order handling, a full audit trail, and automated tests that must pass before anything ships.</p>
+      </div>
+      <div class="cards">
+        <a class="pcard" href="#ramp"><span class="tag">Risk &amp; margin platform</span><h3>Nexus RAMP</h3><p>One live view of positions, margin and P&amp;L across every broker.</p><span class="more">6 screens →</span></a>
+        <a class="pcard" href="#fix"><span class="tag">Listed spreads · FIX</span><h3>FIX Desk</h3><p>Execution and monitoring for exchange-listed spread contracts.</p><span class="more">3 screens →</span></a>
+        <a class="pcard" href="#mt5"><span class="tag">Two-account spreads · MT5</span><h3>MT5 Desk</h3><p>A click-to-trade spread ladder across two MetaTrader 5 accounts.</p><span class="more">5 screens →</span></a>
+        <a class="pcard" href="#spread"><span class="tag">Crypto spot &amp; perpetuals</span><h3>Spread Desk</h3><p>Spot and perpetual futures on OKX, with Binance and Bybit ready.</p><span class="more">2 screens →</span></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="product" id="ramp">
+    <div class="wrap">
+      <div class="p-head">
+        <div class="p-title">
+          <div class="row"><span class="venue">Risk &amp; Margin Platform · web</span><span class="status live">Live</span></div>
+          <h2>RAMP <span style="color:var(--muted);font-weight:500">Risk &amp; Margin</span></h2>
+        </div>
+        <p>A risk, margin and P&amp;L platform for desks that trade through more than one broker. It reads what actually filled at each broker and shows the whole book, the margin it uses and the room left before a margin call.</p>
+      </div>
+      <div class="gallery" data-gallery="ramp"></div>
+      <div class="feats">
+        <div class="feat"><b>Statement import</b>Futures and MT5 fills, with duplicates detected</div>
+        <div class="feat"><b>Margin health</b>Per account, with warnings before a call</div>
+        <div class="feat"><b>Stress scenarios</b>Per product, with remaining capacity</div>
+        <div class="feat"><b>Team workspace</b>Shared and hosted in the cloud</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="product" id="fix">
+    <div class="wrap">
+      <div class="p-head">
+        <div class="p-title">
+          <div class="row"><span class="venue">Listed spread execution · FIX</span><span class="status build">Simulator-tested</span></div>
+          <h2>FIX Desk</h2>
+        </div>
+        <p>A monitoring and execution terminal for exchange-listed spread contracts. Every contract gets its own compact window with live prices, position and P&amp;L, and the whole desk fits on one screen.</p>
+      </div>
+      <div class="gallery" data-gallery="fix"></div>
+      <div class="feats">
+        <div class="feat"><b>Live prices</b>Bid, ask and mid, refreshed twice a second</div>
+        <div class="feat"><b>Reconciled book</b>Checked against the exchange continuously</div>
+        <div class="feat"><b>Safety controls</b>Close-now per contract and kill-all for the desk</div>
+        <div class="feat"><b>Test and production</b>Separate venues, always labelled on screen</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="product" id="mt5">
+    <div class="wrap">
+      <div class="p-head">
+        <div class="p-title">
+          <div class="row"><span class="venue">Two-account spread trading · MetaTrader 5</span><span class="status live">Built</span></div>
+          <h2>MT5 Desk</h2>
+        </div>
+        <p>A spread price ladder for MetaTrader&nbsp;5, in the style of the inter-product ladders on professional futures screens. The two legs of a spread trade on two separate MT5 accounts, and the ladder shows them as one instrument.</p>
+      </div>
+      <div class="gallery" data-gallery="mt5"></div>
+      <div class="feats">
+        <div class="feat"><b>Click-to-trade</b>Bids, asks and working orders on one ladder</div>
+        <div class="feat"><b>Two legs, one position</b>Filled together and tracked by ticket</div>
+        <div class="feat"><b>Trading monitor</b>Positions, fills, slippage and accounts</div>
+        <div class="feat"><b>Restart-safe</b>Book recovered and reconciled with the broker</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="product" id="spread">
+    <div class="wrap">
+      <div class="p-head">
+        <div class="p-title">
+          <div class="row"><span class="venue">Crypto spot &amp; perpetuals · OKX</span><span class="status paper">Paper trading</span></div>
+          <h2>Spread Desk</h2>
+        </div>
+        <p>A crypto trading desk for spot and perpetual futures. It streams live prices and shows account equity, margin and position sizing on one page. OKX, Binance and Bybit connect through the same interface.</p>
+      </div>
+      <div class="gallery" data-gallery="spread"></div>
+      <div class="feats">
+        <div class="feat"><b>Live data</b>WebSocket streaming with REST fallback</div>
+        <div class="feat"><b>Margin view</b>Equity, margin ratio and liquidation figures</div>
+        <div class="feat"><b>Three exchanges</b>OKX, Binance and Bybit adapters</div>
+        <div class="feat"><b>Paper mode</b>Test safely before real money</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="platform">
+    <div class="wrap section">
+      <div class="section-head">
+        <p class="eyebrow">Platform</p>
+        <h2>Execution on each market, risk across all of them</h2>
+        <p>Each trading tool owns its connection to its market and keeps its own book. RAMP collects the fills from every broker and gives the desk one view of positions, margin and P&amp;L.</p>
+      </div>
+      <div class="flow">
+        <svg viewBox="0 0 960 300" role="img" aria-label="Markets connect to three trading tools, whose fills flow into Nexus RAMP">
+          <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="var(--muted)"/></marker></defs>
+          <g font-size="12" fill="var(--muted)"><text x="20" y="24">MARKET</text><text x="330" y="24">TRADING</text><text x="700" y="24">RISK</text></g>
+          <g fill="var(--paper)" stroke="var(--line)">
+            <rect x="20" y="44" width="200" height="56" rx="4"/><rect x="20" y="122" width="200" height="56" rx="4"/><rect x="20" y="200" width="200" height="56" rx="4"/>
+          </g>
+          <g fill="var(--card)" stroke="var(--accent)" stroke-width="1.5">
+            <rect x="330" y="44" width="230" height="56" rx="4"/><rect x="330" y="122" width="230" height="56" rx="4"/><rect x="330" y="200" width="230" height="56" rx="4"/>
+          </g>
+          <rect x="700" y="100" width="240" height="100" rx="4" fill="var(--ink)"/>
+          <g font-size="13" fill="var(--ink)">
+            <text x="36" y="77">Futures exchange · FIX</text><text x="36" y="155">MT5 brokers</text><text x="36" y="233">OKX · Binance · Bybit</text>
+            <text x="346" y="70" font-weight="500">FIX Desk</text><text x="346" y="148" font-weight="500">MT5 Desk</text><text x="346" y="226" font-weight="500">Spread Desk</text>
+          </g>
+          <g font-size="11" fill="var(--muted)"><text x="346" y="88">listed spread execution</text><text x="346" y="166">two-account spread ladder</text><text x="346" y="244">crypto spot &amp; perpetuals</text></g>
+          <text x="716" y="138" font-size="15" font-weight="500" fill="var(--paper)">Nexus RAMP</text>
+          <text x="716" y="160" font-size="11" fill="var(--paper)" opacity=".75">fills → positions → margin</text>
+          <text x="716" y="178" font-size="11" fill="var(--paper)" opacity=".75">P&amp;L · scenarios · capacity</text>
+          <g stroke="var(--muted)" stroke-width="1.2" fill="none" marker-end="url(#ar)">
+            <path d="M220 72 H326"/><path d="M220 150 H326"/><path d="M220 228 H326"/>
+            <path d="M560 72 C630 72 630 130 696 130"/><path d="M560 150 H696"/><path d="M560 228 C630 228 630 170 696 170" stroke-dasharray="4 4"/>
+          </g>
+          <g font-size="10" fill="var(--muted)"><text x="590" y="62">fills</text><text x="590" y="144">fills</text><text x="582" y="254">planned</text></g>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <section id="principles">
+    <div class="wrap section">
+      <div class="section-head">
+        <p class="eyebrow">Principles</p>
+        <h2>Built for real money</h2>
+        <p>These rules apply to every Nexus tool. Each one is written into the project and checked by automated tests, so it cannot be lost in a later change.</p>
+      </div>
+      <div class="grid4">
+        <div class="pr"><h3>A close always goes through</h3><p>Safety checks may hold back a new order. They never stop a position from being closed.</p></div>
+        <div class="pr"><h3>Unknown is not flat</h3><p>If a position cannot be read, the screen says so. It never reports an empty account by assumption.</p></div>
+        <div class="pr"><h3>The book survives a restart</h3><p>Positions are saved on every change, recovered on start-up and checked against the broker before anything acts on them.</p></div>
+        <div class="pr"><h3>Credentials stay private</h3><p>Keys and passwords live only in local configuration. They never appear in code, logs or on screen.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="contact" id="contact">
+    <div class="wrap">
+      <div>
+        <p class="eyebrow" style="color:var(--hero-muted)">Contact</p>
+        <h2 style="margin-top:.6rem">Let's talk</h2>
+        <p>I'm sharing this with people whose views I value. If you work on trading technology, execution or desk risk, I'd be glad to walk you through any of these systems and hear your thoughts.</p>
+        <p>Reply to whoever sent you this link and we'll arrange a time.</p>
+      </div>
+      <ul class="topics">
+        <li><span>Connecting to exchanges over FIX</span><span>FIX</span></li>
+        <li><span>Trading spreads across two broker accounts</span><span>MT5</span></li>
+        <li><span>Crypto exchange connectivity</span><span>OKX</span></li>
+        <li><span>Margin and risk views for multi-broker desks</span><span>RAMP</span></li>
+        <li><span>Building trading software that is safe to restart</span><span>ALL</span></li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="row"><span>NEXUS · trading &amp; risk software</span><span>2026</span></div>
+    <p>For information only. Screens show simulated venues, paper accounts or sample data, and no figure shown is a trading result. Strategy details are deliberately left out or blurred. Nothing on this page is investment advice or an offer of any service.</p>
+  </div>
+</footer>
+
+<dialog class="lb" id="lb" aria-label="Enlarged screenshot">
+  <button class="lb-close" id="lb-close" aria-label="Close">×</button>
+  <img id="lb-img" alt="">
+  <p class="lb-cap" id="lb-cap"></p>
+</dialog>
+
+<script>
+const G = {
+  ramp: { bar:'Nexus RAMP', note:'Sample data', shots:[
+    ['ramp-positions',2000,1250,'Positions','The whole book: equity, margin and open P&L by product and broker, with warnings.'],
+    ['ramp-scenarios',2000,1250,'Scenarios','Moves every product against you, then shows the margin left and the lots you can still add.'],
+    ['ramp-analysis',2000,1250,'Analysis','Closed-trade performance: equity day by day, winners and losers, results by product.'],
+    ['ramp-fills',2000,1250,'Fills','Every fill imported from broker statements, with filters and CSV export.'],
+    ['ramp-closed',2000,486,'Closed trades','Closed trades matched first-in, first-out for futures and by ticket for MT5.'],
+    ['ramp-funds',2000,625,'Funds','Deposits, withdrawals and charges, reconciled against each broker statement.']]},
+  fix: { bar:'Nexus FIX Desk', note:'Simulated venue · strategy figures blurred', shots:[
+    ['fix-desk',2000,694,'Trading desk','Desk-wide positions and one window per contract with live bid, ask and mid.'],
+    ['fix-exchanges',2000,500,'Venues & contracts','Venue connections and each contract’s tick size, tick value and multiplier.'],
+    ['fix-settings',2000,472,'Desk settings','Refresh rates, master switches, data guards and desk loss limits.']]},
+  mt5: { bar:'Nexus MT5 Desk', note:'Simulated broker', shots:[
+    ['mt5-ladder',788,1744,'Spread ladder','Click-to-trade ladder built from two MT5 accounts, with both legs priced underneath.'],
+    ['mt5-positions',2000,389,'Positions','A live spread position with both legs, their tickets and P&L.'],
+    ['mt5-fills',2000,389,'Fill journal','Every fill, read back from MT5’s own deal history.'],
+    ['mt5-accounts',2000,389,'Accounts','Equity, margin and leverage on each connected account.'],
+    ['mt5-settings',2000,694,'Settings','How clicks behave, screen lock, slippage protection and stale-quote limits.']]},
+  spread: { bar:'Nexus Spread Desk', note:'Live OKX prices · paper account · strategy panels blurred', shots:[
+    ['okx-dashboard',2000,840,'Dashboard','Live spot and perpetual prices, position sizing and margin details.'],
+    ['okx-exchanges',2000,785,'Exchanges','Connect OKX, Binance or Bybit accounts, with test mode on by default.']]}
+};
+const lb=document.getElementById('lb'), lbImg=document.getElementById('lb-img'), lbCap=document.getElementById('lb-cap');
+function openLb(src,cap){lbImg.src=src;lbImg.alt=cap;lbCap.textContent=cap;try{lb.showModal()}catch(e){lb.setAttribute('open','')}}
+function closeLb(){try{lb.close()}catch(e){lb.removeAttribute('open')}}
+document.getElementById('lb-close').addEventListener('click',closeLb);
+lbImg.addEventListener('click',closeLb);
+lb.addEventListener('click',e=>{if(e.target===lb)closeLb()});
+
+document.querySelectorAll('[data-gallery]').forEach(el=>{
+  const g=G[el.dataset.gallery];
+  const stage=document.createElement('div'); stage.className='stage';
+  const frame=document.createElement('div'); frame.className='frame'; frame.tabIndex=0; frame.setAttribute('role','button');
+  const bar=document.createElement('div'); bar.className='frame-bar'; bar.innerHTML='<i></i><i></i><i></i><span></span>';
+  const img=document.createElement('img'); img.loading='lazy';
+  frame.append(bar,img);
+  const cap=document.createElement('div'); cap.className='stage-cap'; cap.innerHTML='<span class="c1"></span><span>'+g.note+' · click to enlarge</span>';
+  stage.append(frame,cap);
+  const tabs=document.createElement('div'); tabs.className='tabs'; tabs.setAttribute('role','tablist');
+  const show=(i)=>{const [f,w,h,t,d]=g.shots[i];
+    img.src='img/'+f+'.webp'; img.width=w; img.height=h; img.alt=g.bar+' – '+t+'. '+d;
+    bar.querySelector('span').textContent=g.bar+' · '+t;
+    frame.classList.toggle('tall',h>w);
+    cap.querySelector('.c1').textContent=(i+1)+' / '+g.shots.length;
+    [...tabs.children].forEach((b,j)=>b.setAttribute('aria-selected',j===i?'true':'false'));
+    frame.onclick=()=>openLb(img.src,g.bar+' · '+t+' — '+d);
+    frame.onkeydown=(e)=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();frame.onclick()}};
+  };
+  g.shots.forEach((s,i)=>{const b=document.createElement('button');b.className='tab';b.setAttribute('role','tab');
+    b.innerHTML='<b></b><span></span>';b.querySelector('b').textContent=s[3];b.querySelector('span').textContent=s[4];
+    b.addEventListener('click',()=>show(i));tabs.append(b);});
+  el.append(stage,tabs); show(0);
+});
+document.querySelectorAll('.composition .frame').forEach(f=>{f.style.cursor='zoom-in';f.addEventListener('click',()=>{const i=f.querySelector('img');openLb(i.src,f.querySelector('span').textContent)})});
+</script>
+
+</body>
+</html>
