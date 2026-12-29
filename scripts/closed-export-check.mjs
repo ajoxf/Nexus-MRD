@@ -91,12 +91,62 @@ eq('a product with spaces and a slash is still a legal file name',
   const lines = csv.trim().split('\n');
   eq('it says what it covers, in the file itself', lines[1], '# Orient · closed 2026-12-01 to 2026-12-29');
   eq('…and how many trades that was', lines[2], '# 2 trades, exported 2026-12-29T10:00:00.000Z');
-  eq('the columns are the screen\'s', lines[4], CSV_COLUMNS.join(','));
-  eq('the broker is named, not its id', lines[5].split(',')[0], 'Orient');
+  eq('the columns are the screen\'s', lines[5], CSV_COLUMNS.join(','));
+  eq('every line says which kind of row it is', lines[6].split(',')[0], 'Trade');
+  eq('the broker is named, not its id', lines[6].split(',')[1], 'Orient');
   eq('timestamps go out raw, for a spreadsheet to read',
-    lines[5].split(',')[6], '2026-12-15T20:10:00.000Z');
-  eq('P&L goes out as a plain number — no symbol, no separator', lines[5].split(',').pop(), '7100');
-  eq('the last line is the total', lines[lines.length - 1], 'Total,,,2,,,,,0,7010');
+    lines[6].split(',')[7], '2026-12-15T20:10:00.000Z');
+  eq('P&L goes out as a plain number — no symbol, no separator', lines[6].split(',').pop(), '7100');
+  eq('the last line is the total', lines[lines.length - 1], 'Total,,,,2,,,,,0,7010');
+  eq('with no legs asked for, the file says how to get them',
+    /expand them on screen/.test(csv), true);
+}
+
+/* --------------------------------------------------------------------
+ * The expanded view: a spread's legs travelling with their trade
+ * ------------------------------------------------------------------ */
+{
+  const leg = (product, side, price, ts) => ({ product, side, qty: 1, price, ts });
+  const trade = t({ product: 'Jan27 HO-CL Crack', pnl: 293 });
+  const legs = {
+    entry: [leg('HO Jan27', 'B', 2.1234, '2026-12-15T20:10:00.000Z'), leg('CL Jan27', 'S', 58.42, '2026-12-15T20:10:00.000Z')],
+    exit: [leg('HO Jan27', 'S', 2.1501, '2026-12-16T07:33:00.000Z'), leg('CL Jan27', 'B', 58.9, '2026-12-16T07:33:00.000Z')],
+  };
+  const csv = closedCsv([trade], { brokerName: bname, legsOf: () => legs, now: new Date('2026-12-29T10:00:00Z') });
+  const lines = csv.trim().split('\n');
+  const data = lines.slice(6, lines.length - 1);
+  eq('the trade comes first, then its legs', data.map((l) => l.split(',')[0]),
+    ['Trade', 'Entry leg', 'Entry leg', 'Exit leg', 'Exit leg']);
+  eq('the file says the legs are in it', /Spread legs included for 1 of 1 trade/.test(csv), true);
+  eq('…and that only the trade rows carry P&L', /Only the "Trade" rows carry P&L/.test(csv), true);
+
+  const entry = data[1].split(',');
+  eq('an entry leg\'s price sits in the Entry column, not the Exit one', [entry[5], entry[6]], ['2.1234', '']);
+  eq('…and its time in Opened, not Closed', [entry[7], entry[8]], ['2026-12-15T20:10:00.000Z', '']);
+  const exit = data[3].split(',');
+  eq('an exit leg\'s sit on the other side', [exit[5], exit[6], exit[7], exit[8]],
+    ['', '2.1501', '', '2026-12-16T07:33:00.000Z']);
+  eq('a leg names the instrument that actually filled', entry[2], 'HO Jan27');
+
+  /*
+   * The one that matters: a leg carries no P&L and no fees. Repeating the trade's money on
+   * its legs would double every total the moment somebody selected the column — and the
+   * figure would look plausible, which is the dangerous kind of wrong.
+   */
+  eq('a leg carries no P&L', data.slice(1).map((l) => l.split(',').pop()), ['', '', '', '']);
+  eq('…and no fees either', data.slice(1).map((l) => l.split(',')[9]), ['', '', '', '']);
+  eq('so the total still counts the trade once', lines[lines.length - 1], 'Total,,,,1,,,,,0,293');
+}
+{
+  // Legs follow what is expanded on screen, so a folded trade sends none.
+  const csv = closedCsv([t()], { brokerName: bname, legsOf: () => null });
+  eq('a folded trade exports no legs', csv.trim().split('\n').filter((l) => /leg,/.test(l)).length, 0);
+  const some = closedCsv([t({ pnl: 1 }), t({ pnl: 2, openOrders: ['X'] })], {
+    brokerName: bname,
+    legsOf: (c) => (c.openOrders[0] === 'X' ? { entry: [{ product: 'CL Jan27', side: 'B', qty: 1, price: 58.4, ts: '2026-12-15T20:10:00.000Z' }], exit: [] } : null),
+  });
+  eq('…and a mixed screen exports only the expanded one\'s',
+    /Spread legs included for 1 of 2 trades/.test(some), true);
 }
 {
   /*
@@ -106,14 +156,14 @@ eq('a product with spaces and a slash is still a legal file name',
    * export, not imagined.
    */
   const csv = closedCsv([t({ pnl: 1116.799999999998, fees: -0.3500000001, qty: 2.0000001, avgEntry: 33.291800000000002 })], { brokerName: bname });
-  const row = csv.trim().split('\n')[5].split(',');
-  eq('P&L goes out to the cent, not to fifteen places', row[9], '1116.8');
-  eq('…so do fees', row[8], '-0.35');
-  eq('lots are not ragged either', row[3], '2');
-  eq('…and a price keeps its real precision without the noise', row[4], '33.2918');
+  const row = csv.trim().split('\n')[6].split(',');
+  eq('P&L goes out to the cent, not to fifteen places', row[10], '1116.8');
+  eq('…so do fees', row[9], '-0.35');
+  eq('lots are not ragged either', row[4], '2');
+  eq('…and a price keeps its real precision without the noise', row[5], '33.2918');
   eq('the rounded rows still add to the rounded total',
     closedCsv([t({ pnl: 1116.799999999998 }), t({ pnl: 219.99999999999974 })], { brokerName: bname }).trim().split('\n').pop(),
-    'Total,,,2,,,,,0,1336.8');
+    'Total,,,,2,,,,,0,1336.8');
 }
 {
   // A product name with a comma in it would otherwise shift every column after it.
@@ -123,7 +173,7 @@ eq('a product with spaces and a slash is still a legal file name',
   eq('…and a quote is doubled', /"say ""hi"""/.test(quoted), true);
 }
 eq('an empty export still names its columns and totals nothing',
-  closedCsv([], { brokerName: bname }).trim().split('\n').pop(), 'Total,,,0,,,,,0,0');
+  closedCsv([], { brokerName: bname }).trim().split('\n').pop(), 'Total,,,,0,,,,,0,0');
 
 /* --------------------------------------------------------------------
  * The printable page

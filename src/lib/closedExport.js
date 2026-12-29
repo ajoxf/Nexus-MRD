@@ -109,7 +109,16 @@ const cell = (v) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-export const CSV_COLUMNS = ["Broker", "Product", "Side", "Lots", "Entry", "Exit", "Opened", "Closed", "Fees", "Realized P&L"];
+/*
+ * "Row" first, so a spread's legs can travel with it.
+ *
+ * A closed spread is one line of money and two or more fills underneath it, and on screen
+ * those legs are what the little arrow opens. Without a column saying which kind of line
+ * this is, a leg in a spreadsheet is indistinguishable from a trade — and summing the P&L
+ * column would then count the parent twice. "Row" is first so sorting or filtering on it is
+ * the obvious thing to do, and so a reader meets it before any figure.
+ */
+export const CSV_COLUMNS = ["Row", "Broker", "Product", "Side", "Lots", "Entry", "Exit", "Opened", "Closed", "Fees", "Realized P&L"];
 
 /*
  * The filtered trades as a spreadsheet.
@@ -118,14 +127,20 @@ export const CSV_COLUMNS = ["Broker", "Product", "Side", "Lots", "Entry", "Exit"
  * says what it covers once it has been renamed, mailed on and opened by somebody else; the
  * last line is the total, which is the figure most of this is opened for.
  */
-export function closedCsv(rows, { filter = {}, brokerName = (b) => b, now = new Date() } = {}) {
+export function closedCsv(rows, { filter = {}, brokerName = (b) => b, now = new Date(), legsOf = null } = {}) {
   const list = rows || [];
   const t = closedTotals(list);
   const when = (now instanceof Date ? now : new Date(now)).toISOString();
+  const expanded = legsOf ? list.filter((c) => { const l = legsOf(c); return (l?.entry?.length || 0) + (l?.exit?.length || 0) > 0; }).length : 0;
   const head = [
     `# Nexus RAMP — closed trades`,
     `# ${filterLabel(filter, { brokerName })}`,
     `# ${t.trades} trade${t.trades === 1 ? "" : "s"}, exported ${when}`,
+    // Said out loud, because a file with legs and one without are the same columns and a
+    // different number of rows, and whoever opens it later will not remember which they took.
+    expanded
+      ? `# Spread legs included for ${expanded} of ${t.trades} trade${t.trades === 1 ? "" : "s"}. Only the "Trade" rows carry P&L — legs are the fills underneath them.`
+      : `# Trade rows only. To include each spread's legs, expand them on screen (Expand all) and export again.`,
     `# Dates are the broker's, in ISO 8601. Fees and P&L are in the account's currency.`,
   ].join("\n");
   /*
@@ -140,11 +155,31 @@ export function closedCsv(rows, { filter = {}, brokerName = (b) => b, now = new 
   const money2 = (v) => r2(n(v));
   const price6 = (v) => (v === null || v === undefined ? "" : +n(v).toFixed(6));
   const lots4 = (v) => +n(v).toFixed(4);
-  const body = list.map((c) => [
-    brokerName(c.broker), c.product, c.side, lots4(c.qty), price6(c.avgEntry), price6(c.avgExit),
-    c.openTs, c.closeTs, money2(c.fees), money2(c.pnl),
-  ].map(cell).join(","));
-  const foot = ["", `Total,,,${t.lots},,,,,${t.fees},${t.pnl}`].join("\n");
+  /*
+   * A leg sits on the side it was filled on: an entry leg's price and time go in the Entry
+   * and Opened columns, an exit leg's in Exit and Closed. The screen spans one cell across
+   * both pairs, which reads fine with the trade directly above it but would be a guess in a
+   * spreadsheet, where the rows can be sorted apart.
+   *
+   * A leg carries NO P&L and no fees. The money is the parent trade's, and repeating it on
+   * the legs would double every total the moment somebody selected the column.
+   */
+  const legRow = (c, g, side) => [
+    `${side} leg`, brokerName(c.broker), g.product, g.side, lots4(g.qty),
+    side === "Entry" ? price6(g.price) : "", side === "Exit" ? price6(g.price) : "",
+    side === "Entry" ? g.ts : "", side === "Exit" ? g.ts : "", "", "",
+  ];
+  const body = list.flatMap((c) => {
+    const out = [[
+      "Trade", brokerName(c.broker), c.product, c.side, lots4(c.qty), price6(c.avgEntry), price6(c.avgExit),
+      c.openTs, c.closeTs, money2(c.fees), money2(c.pnl),
+    ]];
+    const l = legsOf ? legsOf(c) : null;
+    for (const g of l?.entry || []) out.push(legRow(c, g, "Entry"));
+    for (const g of l?.exit || []) out.push(legRow(c, g, "Exit"));
+    return out;
+  }).map((r) => r.map(cell).join(","));
+  const foot = ["", `Total,,,,${t.lots},,,,,${t.fees},${t.pnl}`].join("\n");
   return [head, CSV_COLUMNS.join(","), ...body].join("\n") + foot + "\n";
 }
 
@@ -183,7 +218,9 @@ export function closedPrintHtml({
   const th = columns.map((c, i) => `<th class="${align[i] ? "num" : "txt"}">${esc(c)}</th>`).join("");
   const tr = (cells, cls = "") =>
     `<tr${cls ? ` class="${cls}"` : ""}>${cells.map((v, i) => `<td class="${align[i] ? "num" : "txt"}">${esc(v)}</td>`).join("")}</tr>`;
-  const body = rows.map((r) => tr(r)).join("");
+  // A row is either an array of cells, or { cells, cls } when it needs its own styling —
+  // a spread's legs are set in grey beneath their trade, as they are on screen.
+  const body = rows.map((r) => (Array.isArray(r) ? tr(r) : tr(r?.cells || [], r?.cls || ""))).join("");
   const foot = totalRow ? `<tfoot>${tr(totalRow, "total")}</tfoot>` : "";
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -211,6 +248,12 @@ export function closedPrintHtml({
        border-bottom: 1px solid #9ca3af; }
   th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
   tbody tr:nth-child(even) { background: #f9fafb; }
+  /* A spread's legs, set beneath their trade: lighter, smaller, and indented, so the eye
+     reads the money first and the fills underneath it as detail. A leg keeps a hairline
+     rule so the two legs of one spread still separate. */
+  tbody tr.leg td { color: #6b7280; font-size: 9.5px; border-bottom-color: #f3f4f6; }
+  tbody tr.leg td:first-child { padding-left: 14px; font-style: italic; }
+  tbody tr.leg + tr:not(.leg) td { border-top: 1px solid #d1d5db; }
   tfoot .total td { border-top: 2px solid #111827; border-bottom: 0; font-weight: 700; padding-top: 6px; }
   footer { margin-top: 10px; color: #6b7280; font-size: 9px; border-top: 1px solid #e5e7eb; padding-top: 6px; }
   /* The paper gets its margin from @page; the window somebody looks at first does not,

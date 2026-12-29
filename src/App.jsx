@@ -4240,9 +4240,21 @@ function ClosedTab({ pf, settings, setSettings, view, fills }) {
   const hidden = Boolean(settings.prefs?.hideFigures);
 
   const label = filterLabel(filter, { brokerName: bname });
+  /*
+   * A spread's legs go into both exports when that trade is open on screen, and not when it
+   * is folded — the same promise the rest of this makes, that what leaves is what was on
+   * screen. "Expand all" is therefore also "export everything", which is one button rather
+   * than a second set of options nobody would find.
+   */
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  const legsOf = (c) => {
+    const r = byKey.get(closedKey(c));
+    return r && openRows.has(r.key) ? { entry: r.inLegs, exit: r.outLegs } : null;
+  };
+  const legRowCount = rows.filter((r) => openRows.has(r.key)).reduce((t, r) => t + r.inLegs.length + r.outLegs.length, 0);
   const exportCsv = () => {
     setMsg(null);
-    saveCsv(closedCsv(closed, { filter, brokerName: bname }), closedFileName(filter, "csv", { brokerName: bname }));
+    saveCsv(closedCsv(closed, { filter, brokerName: bname, legsOf }), closedFileName(filter, "csv", { brokerName: bname }));
   };
   /*
    * The printed page is built from the SAME formatters the screen uses, so the paper and the
@@ -4259,11 +4271,30 @@ function ClosedTab({ pf, settings, setSettings, view, fills }) {
         `Realized P&L ${signed(sums.pnl)}`],
       columns: ["Broker", "Product", "Side", "Lots", "Entry", "Exit", "Opened", "Closed", "Fees", "Realized P&L"],
       align: [false, false, false, true, true, true, false, false, true, true],
-      rows: closed.map((c) => [bname(c.broker), c.product, c.side, qty(c.qty), px(c.avgEntry), px(c.avgExit),
-        dt(c.openTs), dt(c.closeTs), c.fees ? money(c.fees) : "—", signed(c.pnl)]),
+      /*
+       * Each trade, with its legs beneath it when it is open on screen. A leg's price and
+       * time sit in the Entry pair or the Exit pair depending on which side it filled, and
+       * it carries no P&L — the money belongs to the trade above it, and repeating it would
+       * make the column stop adding up to the total at the foot.
+       */
+      rows: closed.flatMap((c) => {
+        const out = [[bname(c.broker), c.product, c.side, qty(c.qty), px(c.avgEntry), px(c.avgExit),
+          dt(c.openTs), dt(c.closeTs), c.fees ? money(c.fees) : "—", signed(c.pnl)]];
+        const l = legsOf(c);
+        const leg = (g, side) => ({
+          cls: "leg",
+          cells: [`${side} leg`, g.product, g.side, qty(g.qty),
+            side === "Entry" ? px(g.price) : "", side === "Exit" ? px(g.price) : "",
+            side === "Entry" ? dt(g.ts) : "", side === "Exit" ? dt(g.ts) : "", "", ""],
+        });
+        for (const g of l?.entry || []) out.push(leg(g, "Entry"));
+        for (const g of l?.exit || []) out.push(leg(g, "Exit"));
+        return out;
+      }),
       totalRow: ["Total", "", "", qty(sums.lots), "", "", "", "", sums.fees ? money(sums.fees) : "—", signed(sums.pnl)],
       note: `Realized P&L only — open positions are not counted. ${sums.wins} won, ${sums.losses} lost`
-        + `${sums.flat ? `, ${sums.flat} scratched` : ""}. FIFO-matched for futures brokers, per ticket for MT5 hedging.`,
+        + `${sums.flat ? `, ${sums.flat} scratched` : ""}. FIFO-matched for futures brokers, per ticket for MT5 hedging.`
+        + (legRowCount ? ` Spread legs are shown beneath their trade and carry no P&L of their own.` : ""),
     });
     setMsg(printDocument(html) ? null
       : ["bad", "Your browser blocked the print window. Allow pop-ups for this site and press Save as PDF again."]);
@@ -4327,12 +4358,18 @@ function ClosedTab({ pf, settings, setSettings, view, fills }) {
             * file — a CSV that quietly held the whole book when the screen showed one week
             * is the kind of thing found out only once the figure is in a statement.
             */}
+          {/* The legs rule is said on both buttons rather than left to be discovered: an
+              export that silently depends on what is expanded is a surprise either way. */}
           <button className="btn ghost" disabled={!closed.length} onClick={exportCsv}
-            title={narrowed ? `Export the ${closed.length} trades on screen` : "Export every closed trade"}>
+            title={`${narrowed ? `The ${closed.length} trades on screen` : "Every closed trade"}. `
+              + (legRowCount ? `Includes ${legRowCount} spread leg${legRowCount === 1 ? "" : "s"} from the trades you have expanded.`
+                : "Expand trades to include their spread legs.")}>
             Export CSV
           </button>
           <button className="btn ghost" disabled={!closed.length} onClick={exportPdf}
-            title="Opens a print view — choose &quot;Save as PDF&quot; in your browser's print dialog">
+            title={`Opens a print view — choose "Save as PDF" in your browser's print dialog. `
+              + (legRowCount ? `Includes ${legRowCount} spread leg${legRowCount === 1 ? "" : "s"} from the trades you have expanded.`
+                : "Expand trades to include their spread legs.")}>
             Save as PDF
           </button>
           {narrowed && <button className="btn ghost" onClick={() => setFilter({ broker: "", product: "", from: "", to: "" })}>Clear filters</button>}
