@@ -4,6 +4,7 @@ import { computeBook, withCommission } from "./lib/positions.js";
 import { settleOf, instrumentOf } from "./lib/brokerFeed.js";
 import { feedsFor, pnlAt, fillsPlAt, chargesFor } from "./lib/statementBook.js";
 import { CATEGORIES, unitemisedNote } from "./lib/charges.js";
+import { closedKey, closedTotals, closedCsv, closedFileName, filterLabel, closedPrintHtml } from "./lib/closedExport.js";
 import { buildBackup, backupZip, backupName, readBackupFile, restorePlan, backupSummary } from "./lib/backup.js";
 import { checkRules, replay, replayCsv, shortName, RISK_DEFAULTS, tradingDaysBetween } from "./lib/riskRules.js";
 import { flattenPlan, planFills, planPnl } from "./lib/flatten.js";
@@ -173,6 +174,29 @@ function saveCsv(text, name) {
   a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
   a.download = name;
   a.click();
+}
+
+/*
+ * Hand the browser a document to print, which is how a PDF is made here.
+ *
+ * No PDF library: the browser already has a typesetter that handles page breaks, repeating
+ * table headings and the paper the trader actually uses, and shipping several hundred
+ * kilobytes to everyone so one button can produce a worse A4 is a poor trade.
+ *
+ * Returns false when a popup blocker stopped it, so the caller can say so rather than
+ * leaving somebody pressing a button that appears to do nothing.
+ */
+function printDocument(html) {
+  const w = window.open("", "_blank", "width=1024,height=768");
+  if (!w) return false;
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
+  // A moment to lay out before the dialog opens, or the first page can measure wrong.
+  const go = () => { try { w.focus(); w.print(); } catch { /* the window was closed */ } };
+  if (w.document.readyState === "complete") setTimeout(go, 250);
+  else w.addEventListener("load", () => setTimeout(go, 150), { once: true });
+  return true;
 }
 
 function downloadBackup(fills, brokers, label = "all") {
@@ -4142,7 +4166,17 @@ function FillsTab({ settings, setSettings, view, fills, addFills, reloadFills, s
 // ---------- closed ----------
 function ClosedTab({ pf, settings, setSettings, view, fills }) {
   const [filter, setFilter] = useState({ broker: view !== "all" ? view : "", product: "", from: "", to: "" });
-  const [open, setOpen] = useState(null);
+  /*
+   * Which rows are open — a set, not one row at a time.
+   *
+   * Opening a trade used to close whichever was already open, so two trades in the same
+   * spread could not be read against each other, which is the main reason for opening one
+   * at all. Keyed by the trade (src/lib/closedExport.js) rather than by its position in the
+   * list: an index belongs to a filtered list, so narrowing a date range would leave
+   * whichever trade now sat at that position expanded instead.
+   */
+  const [openRows, setOpenRows] = useState(() => new Set());
+  const [msg, setMsg] = useState(null);
   // Spread legs, keyed by the broker order they belong to, so a closed trade can show
   // what its two instruments actually filled at going in and coming out.
   const legsByOrder = useMemo(() => {
@@ -4176,7 +4210,21 @@ function ClosedTab({ pf, settings, setSettings, view, fills }) {
     (!filter.broker || c.broker === filter.broker) && (!filter.product || c.product === filter.product) && inRange(c));
   const narrowed = Boolean(filter.broker || filter.product || filter.from || filter.to);
   const allClosed = pf.book.closed.length;
-  const total = sum(closed, (c) => c.pnl);
+  /*
+   * Each row with its legs and its key, worked out once.
+   *
+   * The totals below, the table, the footer, the CSV and the printed page are all built
+   * from this one list, so a figure cannot differ between what is on screen and what is
+   * taken off it.
+   */
+  const rows = closed.map((c) => {
+    const inLegs = legsFor(c.broker, c.openOrders), outLegs = legsFor(c.broker, c.closeOrders);
+    return { c, key: closedKey(c), inLegs, outLegs, hasLegs: inLegs.length > 0 || outLegs.length > 0 };
+  });
+  const expandable = rows.filter((r) => r.hasLegs);
+  const allExpanded = expandable.length > 0 && expandable.every((r) => openRows.has(r.key));
+  const sums = closedTotals(closed);
+  const total = sums.pnl;
   const wins = closed.filter((c) => c.pnl > 0), losses = closed.filter((c) => c.pnl < 0);
   const today = sum(pf.book.realized.filter((r) => isToday(r.ts) && (!filter.broker || r.broker === filter.broker)), (r) => r.pnl);
   const products = [...new Set(pf.book.closed.filter((c) => !filter.broker || c.broker === filter.broker).map((c) => c.product))].sort();
@@ -4190,6 +4238,37 @@ function ClosedTab({ pf, settings, setSettings, view, fills }) {
    * from them are untouched.
    */
   const hidden = Boolean(settings.prefs?.hideFigures);
+
+  const label = filterLabel(filter, { brokerName: bname });
+  const exportCsv = () => {
+    setMsg(null);
+    saveCsv(closedCsv(closed, { filter, brokerName: bname }), closedFileName(filter, "csv", { brokerName: bname }));
+  };
+  /*
+   * The printed page is built from the SAME formatters the screen uses, so the paper and the
+   * screen cannot disagree about a figure. "Hide figures" is deliberately not applied: the
+   * switch is about what is on a screen somebody might be standing behind, and a document
+   * asked for on purpose, with the money left out, would be a document nobody wanted.
+   */
+  const exportPdf = () => {
+    const html = closedPrintHtml({
+      title: "Closed trades",
+      subtitle: label,
+      meta: [`Exported ${new Date().toLocaleString()}`,
+        `${sums.trades} trade${sums.trades === 1 ? "" : "s"} · ${qty(sums.lots)} lots`,
+        `Realized P&L ${signed(sums.pnl)}`],
+      columns: ["Broker", "Product", "Side", "Lots", "Entry", "Exit", "Opened", "Closed", "Fees", "Realized P&L"],
+      align: [false, false, false, true, true, true, false, false, true, true],
+      rows: closed.map((c) => [bname(c.broker), c.product, c.side, qty(c.qty), px(c.avgEntry), px(c.avgExit),
+        dt(c.openTs), dt(c.closeTs), c.fees ? money(c.fees) : "—", signed(c.pnl)]),
+      totalRow: ["Total", "", "", qty(sums.lots), "", "", "", "", sums.fees ? money(sums.fees) : "—", signed(sums.pnl)],
+      note: `Realized P&L only — open positions are not counted. ${sums.wins} won, ${sums.losses} lost`
+        + `${sums.flat ? `, ${sums.flat} scratched` : ""}. FIFO-matched for futures brokers, per ticket for MT5 hedging.`,
+    });
+    setMsg(printDocument(html) ? null
+      : ["bad", "Your browser blocked the print window. Allow pop-ups for this site and press Save as PDF again."]);
+  };
+
   return (
     <section className="panel">
       {!hidden && (
@@ -4237,22 +4316,44 @@ function ClosedTab({ pf, settings, setSettings, view, fills }) {
           <input className="in" style={{ width: "auto", padding: "4px 8px" }} type="date" value={filter.to}
             onChange={(e) => setFilter((x) => ({ ...x, to: e.target.value }))}
             aria-label="Closed on or before this date" title="Closed on or before this date" />
+          {expandable.length > 0 && (
+            <button className="btn ghost" onClick={() => setOpenRows(allExpanded ? new Set() : new Set(expandable.map((r) => r.key)))}
+              title={allExpanded ? "Fold every spread's legs away" : "Show the legs of every spread on screen"}>
+              {allExpanded ? "Collapse all" : `Expand all (${expandable.length})`}
+            </button>
+          )}
+          {/*
+            * Both exports take WHAT IS ON SCREEN, filters and all, and say so inside the
+            * file — a CSV that quietly held the whole book when the screen showed one week
+            * is the kind of thing found out only once the figure is in a statement.
+            */}
+          <button className="btn ghost" disabled={!closed.length} onClick={exportCsv}
+            title={narrowed ? `Export the ${closed.length} trades on screen` : "Export every closed trade"}>
+            Export CSV
+          </button>
+          <button className="btn ghost" disabled={!closed.length} onClick={exportPdf}
+            title="Opens a print view — choose &quot;Save as PDF&quot; in your browser's print dialog">
+            Save as PDF
+          </button>
           {narrowed && <button className="btn ghost" onClick={() => setFilter({ broker: "", product: "", from: "", to: "" })}>Clear filters</button>}
         </div>
       </div>
+      {msg && <div className="pb" style={{ paddingTop: 0 }}><div className={`signin-err ${msg[0] === "bad" ? "" : "warn"}`}>{msg[1]}</div></div>}
       {closed.length === 0 ? <div className="empty">No closed trades yet.</div> : (
         <div className="tw tall">
           <table>
             <thead><tr><th className="txt">Broker</th><th className="txt">Product</th><th>Side</th><th>Lots</th><th>Entry</th><th>Exit</th><th>Opened</th><th>Closed</th><th>Fees</th><th>Realized P&L</th></tr></thead>
             <tbody>
-              {closed.map((c, i) => {
-                const inLegs = legsFor(c.broker, c.openOrders), outLegs = legsFor(c.broker, c.closeOrders);
-                // A count here would render as a stray "0" beside every product that has no legs.
-                const hasLegs = inLegs.length > 0 || outLegs.length > 0;
-                const isOpen = open === i;
+              {rows.map(({ c, key, inLegs, outLegs, hasLegs }, i) => {
+                const isOpen = openRows.has(key);
+                const toggle = () => setOpenRows((s) => {
+                  const next = new Set(s);
+                  next.has(key) ? next.delete(key) : next.add(key);
+                  return next;
+                });
                 return (
-                <React.Fragment key={i}>
-                <tr className={hasLegs ? "clickable" : undefined} onClick={hasLegs ? () => setOpen(isOpen ? null : i) : undefined}>
+                <React.Fragment key={key}>
+                <tr className={hasLegs ? "clickable" : undefined} onClick={hasLegs ? toggle : undefined}>
                   <td className="txt dim">{bname(c.broker)}</td>
                   <td className="txt">
                     {hasLegs && <span className="faint" style={{ marginRight: 5 }} aria-hidden="true">{isOpen ? "▾" : "▸"}</span>}
@@ -4285,6 +4386,28 @@ function ClosedTab({ pf, settings, setSettings, view, fills }) {
                 );
               })}
             </tbody>
+            {/*
+              * The total, at the foot of the column it totals.
+              *
+              * The tile at the top of the panel already follows the filter, but it is a
+              * screen away once a month of trades is scrolled, and a column of figures
+              * invites adding up — so the answer belongs where the eye ends, not only
+              * where it started. Both are summed from the same filtered rows.
+              */}
+            <tfoot>
+              <tr className="total">
+                <td className="txt" colSpan={3}>
+                  <b>Total</b>
+                  <span className="faint" style={{ fontSize: 11, marginLeft: 6 }}>
+                    {narrowed ? `${label} · ${sums.trades} of ${allClosed} trades` : `all ${sums.trades} closed trades`}
+                  </span>
+                </td>
+                <td>{qty(sums.lots)}</td>
+                <td colSpan={4}></td>
+                <td className={sums.fees ? "bad" : "faint"}>{hidden ? "•••" : sums.fees ? money(sums.fees) : "—"}</td>
+                <td className={pc(sums.pnl)}><b>{hidden ? "•••" : signed(sums.pnl)}</b></td>
+              </tr>
+            </tfoot>
           </table>
         </div>
       )}
