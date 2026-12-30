@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { tableFromRows, guessMapping, mappingFor, rowsToFills } from '../src/lib/csv.js';
+import { isMt5HistoryReport } from '../src/lib/csv.js';
 import { computeBook } from '../src/lib/positions.js';
 
 /*
@@ -89,6 +90,36 @@ for (const [acct, rows] of Object.entries(sheets)) {
   const repaired = rowsToFills(t.rows, fixed.map, { dateFormat: 'auto', defaultBroker: acct, resolveBroker: () => null, spreadMode: 'spread' }).fills;
   is(`${acct}: and the round trips come back`, computeBook(repaired, () => 1000, () => 'average').closed.length, 4);
 }
+
+/*
+ * An MT5 Trade History Report must not come in through the FILLS importer.
+ *
+ * It parses as one — the Deals table has every column this importer needs — and the result
+ * is individual orders with the Comment column thrown away, which is the only thing in the
+ * file saying which trades were spreads.
+ *
+ * It is also how one December's trades got into the live database twice, under two broker
+ * accounts, with a P&L to match: the Statements tab now reads the same file into both the
+ * spreads view and the book, keyed on the MT5 ticket, so two doors meant two copies.
+ * These assertions are what keeps the second door shut.
+ */
+
+const report = [
+  ['Trade History Report'], ['Name:', '', '', 'A Trader'],
+  ['Account:', '', '', '900001 (USD, 1:500, Example-Server, real)'],
+  ['Positions'], ['Time', 'Position', 'Symbol'],
+  ['Orders'], ['Open Time', 'Order', 'Symbol'],
+];
+is('a history report with an Orders section is refused here', isMt5HistoryReport(report), true);
+
+// Narrow on purpose: a bare Deals table carries no spread tags, so there is nothing to lose
+// and nothing to redirect. Refusing it would break an import that works.
+is('a plain deals table is still importable',
+   isMt5HistoryReport([['Time', 'Deal', 'Symbol', 'Direction'], ['2026.12.14 16:40:23', '1', 'X', 'in']]), false);
+is('and so is an ordinary fills CSV',
+   isMt5HistoryReport([['Date', 'Product', 'Side', 'Qty', 'Price'], ['2026-12-14', 'CL', 'Buy', '1', '70']]), false);
+is('a report with no Orders section is not redirected',
+   isMt5HistoryReport([['Trade History Report'], ['Positions'], ['Time', 'Position']]), false);
 
 console.log(fail ? `\n${fail} FAILED of ${pass + fail}` : `\nall ${pass} passed`);
 process.exit(fail ? 1 : 0);
