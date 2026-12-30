@@ -111,8 +111,10 @@ eq('which is the balance line itself', funds.ownFunds, r.balance);
 
 // ----------------------------------------------------------- margin, on the trader's terms
 
-const SIZES = { 'GOLD_FEB27.a': 100, 'GOLDG27.r': 100, 'SILVER_MAR27.a': 5000 };
-const AT_100 = { sizes: SIZES, leverage: 100 };
+const SPECS = {
+  'GOLD_FEB27.a': { size: 100 }, 'GOLDG27.r': { size: 100 }, 'SILVER_MAR27.a': { size: 5000 },
+};
+const AT_100 = { specs: SPECS, leverage: 100 };
 const found = spreadsFrom(r);
 
 eq('the real report still pairs after a full parse', found.settled.length, 9);
@@ -129,7 +131,7 @@ eq('the silver leg\u2019s notional', legMargin(dec21.legs[1], AT_100).notional, 
 eq('and the spread holds both, with no offset', spreadMargin(dec21, AT_100).margin, 1174.82);
 
 eq('at the report\u2019s own 1:500 it would be a fifth of that',
-   spreadMargin(dec21, { sizes: SIZES, leverage: 500 }).margin, 234.96);
+   spreadMargin(dec21, { specs: SPECS, leverage: 500 }).margin, 234.96);
 
 /*
  * THE COLUMN HAS TO ADD UP.
@@ -162,19 +164,53 @@ eq('no spread\u2019s margin disagrees with its legs',
  * Zero is a number a person reads and believes. A spread whose contract size nobody has set
  * must say so, and must not contribute a confident nothing to a total.
  */
-const unknown = spreadMargin(dec21, { sizes: { 'GOLDG27.r': 100 }, leverage: 100 });
+const unknown = spreadMargin(dec21, { specs: { 'GOLDG27.r': { size: 100 } }, leverage: 100 });
 eq('a missing contract size gives no margin at all', unknown.margin, null);
 eq('and says which part is missing', unknown.missing, ['no contract size']);
-eq('no leverage, no margin', spreadMargin(dec21, { sizes: SIZES, leverage: null }).margin, null);
+eq('no leverage and no fixed margin, no figure',
+   spreadMargin(dec21, { specs: SPECS, leverage: null }).margin, null);
 eq('and a leverage of zero is not division by zero',
-   spreadMargin(dec21, { sizes: SIZES, leverage: 0 }).margin, null);
+   spreadMargin(dec21, { specs: SPECS, leverage: 0 }).margin, null);
 
 eq('every instrument in the report is listed for the settings screen',
-   instrumentsIn(found, SIZES).map((i) => i.symbol),
+   instrumentsIn(found, SPECS, 100).map((i) => i.symbol),
    ['GOLDG27.r', 'GOLD_FEB27.a', 'SILVER_MAR27.a']);
 eq('and one with no size set is flagged',
-   instrumentsIn(found, { 'GOLDG27.r': 100 }).filter((i) => i.units === null).map((i) => i.symbol),
+   instrumentsIn(found, { 'GOLDG27.r': { size: 100 } }, 100).filter((i) => i.units === null).map((i) => i.symbol),
    ['GOLD_FEB27.a', 'SILVER_MAR27.a']);
+
+/*
+ * MARGIN OR LEVERAGE, and which wins.
+ *
+ * Leverage says "hold a fraction of what it is worth" and follows the price. A margin per
+ * lot is a figure the broker has FIXED and will hold whatever the market does. Where a
+ * trader has been told one, that is a fact and the fraction is an estimate, so the fact
+ * wins - the same order scenario.js already uses, because two places in one product
+ * disagreeing about what a position ties up is worse than either answer.
+ */
+const dec21Gold = dec21.legs[0];      // 0.2 lots of gold at 3,691.74, 100 oz a lot
+eq('by default the account leverage applies',
+   legMargin(dec21Gold, AT_100), { notional: 73834.80, margin: 738.35, why: null, basis: 'leverage' });
+eq('an instrument\u2019s own leverage overrides the account\u2019s',
+   legMargin(dec21Gold, { specs: { 'GOLDG27.r': { size: 100, lev: 200 } }, leverage: 100 }).margin, 369.17);
+eq('and a fixed margin per lot overrides both',
+   legMargin(dec21Gold, { specs: { 'GOLDG27.r': { size: 100, margin: 1500, lev: 200 } }, leverage: 100 }).margin, 300);
+eq('which is lots x the margin, and does not follow the price',
+   legMargin({ ...dec21Gold, openPrice: 9999 }, { specs: { 'GOLDG27.r': { size: 100, margin: 1500 } }, leverage: 100 }).margin, 300);
+eq('a fixed margin says so',
+   legMargin(dec21Gold, { specs: { 'GOLDG27.r': { size: 100, margin: 1500 } } }).basis, 'margin');
+eq('with a fixed margin, no leverage is needed at all',
+   legMargin(dec21Gold, { specs: { 'GOLDG27.r': { size: 100, margin: 1500 } }, leverage: null }).margin, 300);
+eq('a zero margin is not a margin, so leverage still applies',
+   legMargin(dec21Gold, { specs: { 'GOLDG27.r': { size: 100, margin: 0 } }, leverage: 100 }).basis, 'leverage');
+
+eq('the settings screen reports what each instrument is set from',
+   instrumentsIn(found, { 'GOLDG27.r': { size: 100, margin: 1500 }, 'GOLD_FEB27.a': { size: 100, lev: 200 }, 'SILVER_MAR27.a': { size: 5000 } }, 100)
+     .map((i) => `${i.symbol}:${i.basis}`),
+   ['GOLDG27.r:margin', 'GOLD_FEB27.a:leverage', 'SILVER_MAR27.a:account']);
+eq('and which are not ready at all',
+   instrumentsIn(found, { 'GOLDG27.r': { size: 100 } }, null).filter((i) => !i.ready).map((i) => i.symbol),
+   ['GOLDG27.r', 'GOLD_FEB27.a', 'SILVER_MAR27.a']);
 
 /*
  * PEAK MARGIN IS A SWEEP, NOT A MAXIMUM.
@@ -193,13 +229,13 @@ const overlapping = [
   { openedAt: 200, closedAt: 300, legs: [{ symbol: 'G', volume: 1, openPrice: 100 }] },
 ];
 eq('two spreads held together tie up both',
-   peakMargin(overlapping, { sizes: { G: 1 }, leverage: 1 }).peak, 200);
+   peakMargin(overlapping, { specs: { G: { size: 1 } }, leverage: 1 }).peak, 200);
 const backToBack = [
   { openedAt: 100, closedAt: 200, legs: [{ symbol: 'G', volume: 1, openPrice: 100 }] },
   { openedAt: 200, closedAt: 300, legs: [{ symbol: 'G', volume: 1, openPrice: 100 }] },
 ];
 eq('one closing as the next opens does not double-count',
-   peakMargin(backToBack, { sizes: { G: 1 }, leverage: 1 }).peak, 100);
+   peakMargin(backToBack, { specs: { G: { size: 1 } }, leverage: 1 }).peak, 100);
 
 // ------------------------------------------- the same report, as DISPLAYED text
 
