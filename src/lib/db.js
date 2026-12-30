@@ -192,6 +192,24 @@ const remote = {
     const { error } = await supabase.from("mt5_reports").delete().eq("checksum", checksum);
     if (error) throw noTable(error);
   },
+  /*
+   * OKX margin snapshots (supabase/migrations/0014_okx_snapshots.sql).
+   *
+   * Read only from the browser. The cron writes them with the service role and "Record now"
+   * goes through api/okx-now.js, so the API key never comes near the bundle. A database
+   * without the table yet says so with NO_TABLE, as the statements do, so the panel can tell
+   * the trader rather than fail blankly.
+   */
+  async loadOkxSnapshots({ days = 90 } = {}) {
+    const since = new Date(Date.now() - days * 86400000).toISOString();
+    const { data, error } = await supabase
+      .from("okx_snapshots")
+      .select("id, taken_at, u_time, total_eq, adj_eq, imr, mmr, mgn_ratio, ord_froz, source")
+      .gte("taken_at", since)
+      .order("taken_at", { ascending: false });
+    if (error) throw noTable(error);
+    return data || [];
+  },
   async deleteStatement(checksum) {
     const { error } = await supabase.from("statements").delete().eq("checksum", checksum);
     if (error) throw noTable(error);
@@ -341,6 +359,7 @@ export const auth = isRemote
 const LS = isDemo ? "nexus-demo:" : "mrt:";
 const LS_SETTINGS = `${LS}settings`, LS_FILLS = `${LS}fills`, LS_STATEMENTS = `${LS}statements`;
 export const LS_MT5 = `${LS}mt5`;
+export const LS_OKX = `${LS}okx`;
 
 /*
  * The demo is generated afresh once a day (its dates run up to yesterday), and again whenever the
@@ -356,6 +375,7 @@ const demoReady = !isDemo ? Promise.resolve() : import("./demo.js").then(({ buil
     localStorage.setItem(LS_SETTINGS, JSON.stringify(d.settings));
     localStorage.setItem(LS_FILLS, JSON.stringify(d.fills));
     localStorage.setItem(LS_STATEMENTS, JSON.stringify(d.statements));
+    localStorage.setItem(LS_OKX, JSON.stringify(d.okxSnapshots || []));
     localStorage.setItem(`${LS}stamp`, stamp);
   } catch (e) { console.error("[demo] could not set up the demo account", e); }
 });
@@ -432,6 +452,7 @@ const local = {
     return fresh.length;
   },
   async deleteMt5Report(checksum) { localStorage.setItem(LS_MT5, JSON.stringify((await this.loadMt5Reports()).filter((r) => r.checksum !== checksum))); },
+  async loadOkxSnapshots() { await demoReady; try { return JSON.parse(localStorage.getItem(LS_OKX) || "[]"); } catch { return []; } },
   async deleteStatement(checksum) { localStorage.setItem(LS_STATEMENTS, JSON.stringify((await this.loadStatements()).filter((r) => r.checksum !== checksum))); },
   async deleteFill(id) { writeFills(readFills().filter((f) => f.id !== id)); },
   async deleteAllFills() { writeFills([]); },

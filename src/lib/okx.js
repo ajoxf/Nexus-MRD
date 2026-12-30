@@ -219,3 +219,85 @@ export function toSnapshotRow(snap, { userId, source = "api", takenAt = new Date
     raw: snap?.raw ?? null,
   };
 }
+
+/* ------------------------------------------------------------------ *
+ * Reading the stored snapshots back
+ * ------------------------------------------------------------------ */
+
+// A database row (snake_case, numerics) back into the shape the rest of this file speaks.
+export const fromSnapshotRow = (r) => ({
+  id: r?.id ?? null,
+  takenAt: r?.taken_at ?? null,
+  uTime: r?.u_time ?? null,
+  totalEq: num(r?.total_eq),
+  adjEq: num(r?.adj_eq),
+  imr: num(r?.imr),
+  mmr: num(r?.mmr),
+  mgnRatio: num(r?.mgn_ratio),
+  ordFroz: num(r?.ord_froz),
+  source: r?.source || "api",
+});
+
+const dayOf = (iso) => (iso ? String(iso).slice(0, 10) : null);
+
+/*
+ * The snapshots gathered into days, each day keeping BOTH its last reading and its worst.
+ *
+ * The worst is the point of recording more than once: a day that ended comfortably can have
+ * passed through 40% unutilized at lunchtime, and that is the reading somebody goes looking
+ * for after the event. Showing only the close would quietly hide it — and the close is the
+ * only thing a once-a-day cron can ever see, which is why "Record now" exists at all.
+ */
+export function dailySeries(rows) {
+  const byDay = new Map();
+  for (const r of rows || []) {
+    const snap = r && r.taken_at !== undefined ? fromSnapshotRow(r) : r;
+    const d = dayOf(snap?.takenAt);
+    if (!d) continue;
+    const seen = byDay.get(d) || { d, close: null, low: null, readings: 0 };
+    seen.readings += 1;
+    // Last by time, not last in the array: the rows may arrive in any order.
+    if (!seen.close || String(snap.takenAt) >= String(seen.close.takenAt)) seen.close = snap;
+    const pct = unutilizedMargin(snap)?.pct;
+    const lowPct = seen.low ? unutilizedMargin(seen.low)?.pct : null;
+    // A day whose readings have no margin figure has no low to report, only a close.
+    if (pct !== undefined && pct !== null && (lowPct === undefined || lowPct === null || pct < lowPct)) seen.low = snap;
+    byDay.set(d, seen);
+  }
+  return [...byDay.values()].sort((a, b) => b.d.localeCompare(a.d));
+}
+
+/*
+ * The headline figures. `staleHours` says how old the newest reading is, because a margin
+ * number that stopped updating looks exactly like a margin number that stopped moving.
+ */
+export function summarise(rows, { now = new Date() } = {}) {
+  const days = dailySeries(rows);
+  if (!days.length) return { days: 0, latest: null, unutilized: null, lowest: null, staleHours: null };
+  const latest = days[0].close;
+  const withPct = days.map((x) => ({ d: x.d, snap: x.low || x.close, pct: unutilizedMargin(x.low || x.close)?.pct ?? null }))
+    .filter((x) => x.pct !== null);
+  const lowest = withPct.length ? withPct.reduce((a, b) => (b.pct < a.pct ? b : a)) : null;
+  const ms = latest?.takenAt ? (now instanceof Date ? now : new Date(now)) - new Date(latest.takenAt) : null;
+  return {
+    days: days.length,
+    latest,
+    unutilized: unutilizedMargin(latest),
+    tneOverIm: tneOverIm(latest),
+    lowest: lowest ? { date: lowest.d, pct: lowest.pct } : null,
+    staleHours: ms === null || Number.isNaN(ms) ? null : +(ms / 3600000).toFixed(1),
+  };
+}
+
+/*
+ * How a reading should be labelled. An estimate must never be able to pass for OKX's own
+ * figure, and under multi-currency margin it is wrong in a known direction: OKX offsets
+ * across currencies, a per-position sum does not, so the estimate OVERSTATES initial margin
+ * and therefore understates free margin. Conservative, but not the truth.
+ */
+export const SOURCES = {
+  api: { label: "API", tone: "ok", note: "OKX's own figure, read from the account." },
+  manual: { label: "manual", tone: "dim", note: "Typed in from the OKX screen." },
+  estimated: { label: "estimated", tone: "dim", note: "Reconstructed from fills and configured leverage. Under multi-currency margin this overstates initial margin, so it understates free margin." },
+};
+export const sourceOf = (s) => SOURCES[s] || SOURCES.manual;

@@ -32,6 +32,7 @@ import { defaultSize, sizeOf } from "./lib/contracts.js";
 import { spreadsAcross, summarise as mt5Summarise, legMargin, spreadMargin, peakMargin, instrumentsIn } from "./lib/mt5Spreads.js";
 import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf, fillsFromMt5Report, statedProfit } from "./lib/mt5Report.js";
 import { summaryRows, monthsIn } from "./lib/cumulative.js";
+import { dailySeries, summarise, unutilizedMargin, tneOverIm, sourceOf, marginRatioNote } from "./lib/okx.js";
 
 // ---------- defaults ----------
 const ORIENT_PRODUCTS = {
@@ -2530,7 +2531,7 @@ function Tracker({ user }) {
           </div>
         )}
         {tab === "dash" && <Dashboard pf={pf} settings={settings} view={view} setView={setView} fills={fills} setMark={setMark} addFills={addFills} reloadFills={reloadFills} goFills={() => goTab("fills")} goSettings={() => goTab("settings")} goScen={() => goTab("scen")} />}
-        {tab === "risk" && <GuardPanel pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} />}
+        {tab === "risk" && <><GuardPanel pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} /><OkxMarginPanel settings={settings} /></>}
         {tab === "scen" && <ScenarioTab pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} setScen={setScen} setMark={setMark} />}
         {tab === "fills" && <FillsTab settings={settings} setSettings={setSettings} view={view} fills={fills} addFills={addFills} reloadFills={reloadFills} setBroker={setBroker} />}
         {tab === "statements" && <><StatementsPanel fills={fills} onChanged={reloadStatements} /><Mt5Panel settings={settings} setSettings={setSettings} reloadFills={reloadFills} /></>}
@@ -3660,6 +3661,148 @@ function Mt5Panel({ settings, setSettings, reloadFills }) {
                 {(current.report.leverage / leverage).toFixed(0)}× smaller.</>
               ) : null}
             </p>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function OkxMarginPanel({ settings }) {
+  const [rows, setRows] = useState(null);     // null while loading
+  const [state, setState] = useState(null);   // [tone, text]
+  const [busy, setBusy] = useState(false);
+  const hidden = Boolean(settings?.prefs?.hideFigures);
+
+  const load = useCallback(() => {
+    db.loadOkxSnapshots?.()
+      .then((r) => { setRows(r); setState(null); })
+      .catch((e) => {
+        setRows([]);
+        setState(e.code === "NO_TABLE"
+          ? ["warn", "OKX snapshots can't be stored yet: the table hasn't been added to the database (supabase/migrations/0014_okx_snapshots.sql)."]
+          : ["bad", `Snapshots couldn't be loaded: ${e.message}`]);
+      });
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const recordNow = async () => {
+    setBusy(true);
+    try {
+      const r = await fetch("/api/okx-now", { method: "POST", headers: await authHeader() });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) setState(["bad", body.error || `The snapshot failed (${r.status}).`]);
+      // OKX had not moved since the last reading, so there was nothing new to keep. Saying
+      // so beats a button that appears to do nothing.
+      else if (body.repeat) setState(["ok", "OKX hasn't moved since the last reading — nothing new to record."]);
+      else setState(["ok", "Recorded."]);
+      load();
+    } catch (e) { setState(["bad", `Couldn't reach the server: ${e.message}`]); }
+    setBusy(false);
+  };
+
+  const days = useMemo(() => dailySeries(rows || []), [rows]);
+  const sum = useMemo(() => summarise(rows || []), [rows]);
+  const pct = (v) => (v === null || v === undefined ? "—" : `${(v * 100).toFixed(1)}%`);
+  const cents = (v) => (v === null || v === undefined ? "—" : (v < 0 ? "-" : "") + "$" + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const day = (k) => new Date(`${k}T12:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "2-digit" });
+  // Comfortable, tight, or nearly gone. The thresholds are display only: nothing here
+  // changes a risk rule, and the Risk panel above remains the thing that warns.
+  const tone = (p) => (p === null || p === undefined ? "faint" : p < 0.2 ? "bad" : p < 0.4 ? "warn" : "ok");
+
+  /*
+   * Nothing to say, and no server to say it to: a deployment with no OKX key should not
+   * carry an empty OKX panel. With rows (the demo book seeds some) it shows regardless.
+   */
+  if (rows === null) return null;
+  if (!days.length && !isRemote) return null;
+
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>OKX margin<span className="dim">unutilized margin, as recorded</span></h2>
+        <div className="actions">
+          {/*
+            * A margin figure that stopped updating looks exactly like one that stopped
+            * moving, so the age of the newest reading is on screen rather than assumed.
+            */}
+          {sum.staleHours !== null && (
+            <span className={`pill ${sum.staleHours > 36 ? "warn" : "dim"}`}>
+              {sum.staleHours < 1 ? "just now" : sum.staleHours < 48 ? `${Math.round(sum.staleHours)}h ago` : `${Math.round(sum.staleHours / 24)} days ago`}
+            </span>
+          )}
+          {isRemote && <button className="btn ghost" disabled={busy} onClick={recordNow}
+            title="Take a reading from OKX now. Worth doing at a moment that matters: the daily snapshot can only ever see the close.">
+            {busy ? "Reading…" : "Record now"}
+          </button>}
+        </div>
+      </div>
+
+      {state && <div className="pb" style={{ paddingBottom: 0 }}><div className={`signin-err ${state[0] === "bad" ? "" : "warn"}`}>{state[1]}</div></div>}
+
+      {!days.length ? (
+        <div className="empty">
+          No OKX readings yet. They begin once the key is set and the daily snapshot has run —
+          and they cannot be backfilled, because OKX does not publish past initial margin.
+        </div>
+      ) : (
+        <>
+          {!hidden && (
+            <div className="strip">
+              <div className="kpi"><label>Unutilized margin</label>
+                <b className={tone(sum.unutilized?.pct)}>{pct(sum.unutilized?.pct)}</b>
+                <span className="faint" style={{ fontSize: 11 }}>{sum.unutilized ? `${cents(sum.unutilized.amount)} of ${cents(sum.latest?.adjEq)}` : "OKX stated no margin"}</span></div>
+              <div className="kpi"><label>Adjusted equity</label><b>{cents(sum.latest?.adjEq)}</b>
+                <span className="faint" style={{ fontSize: 11 }}>OKX's own, all assets</span></div>
+              <div className="kpi"><label>Initial margin</label><b>{cents(sum.latest?.imr)}</b>
+                <span className="faint" style={{ fontSize: 11 }}>room to open</span></div>
+              <div className="kpi"><label>Maintenance margin</label><b>{cents(sum.latest?.mmr)}</b>
+                <span className="faint" style={{ fontSize: 11 }}>distance to liquidation</span></div>
+              {sum.lowest && <div className="kpi"><label>Lowest recorded</label>
+                <b className={tone(sum.lowest.pct)}>{pct(sum.lowest.pct)}</b>
+                <span className="faint" style={{ fontSize: 11 }}>{day(sum.lowest.date)}</span></div>}
+              <div className="kpi hide-m"><label>Days recorded</label><b>{sum.days}</b>
+                <span className="faint" style={{ fontSize: 11 }}>no backfill possible</span></div>
+            </div>
+          )}
+
+          <div className="tw tall">
+            <table>
+              <thead><tr>
+                <th className="txt">Date</th><th>Adjusted equity</th><th>Initial margin</th><th>Maintenance</th>
+                <th>Unutilized</th><th>TNE / IM</th><th className="txt">Source</th>
+              </tr></thead>
+              <tbody>
+                {days.map((d) => {
+                  // The day's WORST where more than one reading exists, because that is the
+                  // one somebody goes looking for; the close alone would hide it.
+                  const shown = d.low || d.close;
+                  const u = unutilizedMargin(shown);
+                  const src = sourceOf(shown.source);
+                  return (
+                    <tr key={d.d}>
+                      <td className="txt dim">{day(d.d)}
+                        {d.readings > 1 && <span className="faint" style={{ fontSize: 10, marginLeft: 5 }}>worst of {d.readings}</span>}</td>
+                      <td>{hidden ? "•••" : cents(shown.adjEq)}</td>
+                      <td>{hidden ? "•••" : shown.imr === null ? <span className="faint">not stated</span> : cents(shown.imr)}</td>
+                      <td>{hidden ? "•••" : shown.mmr === null ? <span className="faint">—</span> : cents(shown.mmr)}</td>
+                      <td className={tone(u?.pct)}>{pct(u?.pct)}</td>
+                      <td className={tone(u?.pct)}>{tneOverIm(shown) === null ? <span className="faint">—</span> : `${tneOverIm(shown).toFixed(2)}×`}</td>
+                      <td className="txt"><span className={`pill ${src.tone}`} title={src.note}>{src.label}</span></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="pb" style={{ paddingTop: 10 }}>
+            <div className="faint" style={{ fontSize: 11, lineHeight: 1.6 }}>
+              <b>Unutilized margin is not OKX's margin ratio.</b> {marginRatioNote} Both are shown so one
+              cannot stand for the other.
+              <br /><b>A blank is not a zero.</b> OKX returns an empty figure for anything that does not
+              apply to the account, and "not stated" means exactly that — never nothing committed.
+            </div>
           </div>
         </>
       )}
