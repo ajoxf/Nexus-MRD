@@ -33,6 +33,7 @@ import { spreadsAcross, summarise as mt5Summarise, legMargin, spreadMargin, peak
 import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf, fillsFromMt5Report, statedProfit, mt5BrokerId, mt5BrokerName } from "./lib/mt5Report.js";
 import { summaryRows, monthsIn } from "./lib/cumulative.js";
 import { accountSources, needsAccountNumbers, kindMeta, KINDS } from "./lib/accountKinds.js";
+import { looksLikeLoginId, normaliseLoginId } from "./lib/logins.js";
 
 // ---------- defaults ----------
 const ORIENT_PRODUCTS = {
@@ -1958,6 +1959,16 @@ function SignIn() {
     try {
       if (mode === "forgot") { await auth.sendReset(email); setSent(true); }
       else if (mode === "up") { await auth.signUp(email, password, { firstName, lastName, whatsapp }); setSent("up"); }
+      /*
+       * BOTH DOORS, open at once.
+       *
+       * Clients are being moved from an email address to a six-digit id the desk issues, and
+       * a transition where only the new door works is one where somebody is locked out of a
+       * live book because their id was typed wrongly into a spreadsheet. So the box takes
+       * either, told apart by shape — six digits is an id, anything with an @ is an address —
+       * and the email path below is exactly the one that has always run.
+       */
+      else if (looksLikeLoginId(email)) await auth.signInWithId(normaliseLoginId(email), password);
       else await auth.signIn(email, password);
     } catch (e2) {
       /*
@@ -2011,9 +2022,19 @@ function SignIn() {
         </>
       )}
 
-      <F label="Email">
-        <input className="in" type="email" autoComplete="username" required autoFocus
-          placeholder="you@firm.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+      {/*
+        * `type="text"`, not `type="email"`.
+        *
+        * A six-digit login id is not a valid email address, and the browser's own validation
+        * refuses to submit the form — with a tooltip about an @ sign, on a field that now
+        * legitimately takes a number. The shape is checked in submit() where the two doors
+        * are told apart; the input must not second-guess it.
+        */}
+      <F label={mode === "in" ? "Login ID or email" : "Email"}>
+        <input className="in" type={mode === "in" ? "text" : "email"} autoComplete="username" required autoFocus
+          inputMode={mode === "in" ? "text" : "email"}
+          placeholder={mode === "in" ? "100001 or you@firm.com" : "you@firm.com"}
+          value={email} onChange={(e) => setEmail(e.target.value)} />
       </F>
       {mode === "up" && (
         <>

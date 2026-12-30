@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import {
   normaliseLoginId, looksLikeLoginId, looksLikeEmail, formatLoginId,
   generateTempPassword, generateRecoveryCodes, maskEmail, lockState,
@@ -136,6 +137,38 @@ eq('a fresh login is never locked', lockState({}, now).locked, false);
  */
 eq('the refusal names neither cause', /not exist|no such|wrong password|unknown/i.test(SIGN_IN_REFUSAL), false);
 eq('and says the pair does not match', SIGN_IN_REFUSAL, 'That login id and password do not match.');
+
+/* --------------------------------------------- what the endpoint may say back
+
+ * THE SIGN-IN ENDPOINT IS NOT A DIRECTORY.
+ *
+ * It resolves a login id to an account using the service role. The one thing it must never
+ * do is hand any of that back: ids are sequential, so an endpoint that returns an email, a
+ * name or a user id for "100001" is every client's address for anybody who counts upwards.
+ *
+ * Checked against the source, because this is the kind of field that gets added later "just
+ * for the error message" and nothing would fail.
+ */
+const endpoint = readFileSync(new URL('../api/signin.js', import.meta.url), 'utf8');
+const returned = [...endpoint.matchAll(/return json\(response, \d+, (\{[\s\S]*?\})\);/g)].map((m) => m[1]);
+eq('every reply is accounted for', returned.length > 0, true);
+eq('no reply carries an email address', returned.some((r) => /\bemail\b/.test(r)), false);
+eq('nor a user id', returned.some((r) => /user_id|userId/.test(r)), false);
+eq('nor a name', returned.some((r) => /\bname\b/.test(r)), false);
+
+/*
+ * An absent login must cost about what a real one does. Returning instantly for an id that
+ * does not exist, and slowly for one that does, is the same oracle measured with a stopwatch
+ * instead of read off the screen.
+ */
+eq('an unknown id is not answered instantly', /setTimeout/.test(endpoint), true);
+
+/*
+ * The password grant must NOT run on the service role, which would mint a session without
+ * ever checking the password — the whole endpoint, bypassed.
+ */
+eq('the password is checked with the anon key, not the service role',
+   /createClient\(url, anon/.test(endpoint), true);
 
 console.log(fail ? `\n${fail} FAILED (${pass} passed)` : `\nall ${pass} passed`);
 process.exit(fail ? 1 : 0);

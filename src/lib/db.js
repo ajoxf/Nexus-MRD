@@ -220,6 +220,33 @@ export const auth = isRemote
         const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
         if (error) throw error;
       },
+      /*
+       * Sign in with the six-digit id the desk issued.
+       *
+       * The resolution from id to account happens on the server, because the account's email
+       * is the client's real one — used for their receipts and handed to Stripe — and a
+       * public lookup from "100001" to an address is a list of every client's email for
+       * anybody who counts upwards. What comes back is a session and nothing else.
+       *
+       * The email door above is untouched and still works. Both are open while the desk
+       * moves people across, so nobody is locked out of a live book mid-transition.
+       */
+      async signInWithId(loginId, password) {
+        const r = await fetch("/api/signin", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ loginId, password }),
+        });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok || !body?.session) {
+          const e = new Error(body?.error || "That did not work.");
+          e.code = r.status === 429 ? "LOCKED" : "REFUSED";
+          throw e;
+        }
+        const { error } = await supabase.auth.setSession(body.session);
+        if (error) throw error;
+        return { mustChangePassword: Boolean(body.mustChangePassword) };
+      },
       async signOut() { await supabase.auth.signOut(); },
       /*
        * Sign up, carrying the details they gave with them.
