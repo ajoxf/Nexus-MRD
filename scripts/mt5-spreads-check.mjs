@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import {
-  classifyComment, mt5Time, spreadsFrom, summarise, describe, HEDGE_WINDOW_SEC,
+  classifyComment, mt5Time, spreadsFrom, spreadsAcross, summarise, describe, HEDGE_WINDOW_SEC,
 } from '../src/lib/mt5Spreads.js';
+import { parseMt5Report } from '../src/lib/mt5Report.js';
 
 /*
  * Which MT5 trades were spreads, proved against a real report.
@@ -227,6 +228,66 @@ const ghost = spreadsFrom({
 });
 eq('an order with no position behind it is not a leg', ghost.settled.length, 0);
 eq('the one that did deal is a half', ghost.half.length, 1);
+
+/* ------------------------------------------------- two accounts, one spread
+
+ * THE CASE THAT CHANGES WHAT THE SCREEN SAYS.
+ *
+ * The placing algo is built to run leg A on one MT5 account and leg B on another. The
+ * fixture below is that desk - two reports already committed to this repo from the
+ * September work, one holding every `:A` and the other every `:B`.
+ *
+ * Read a file at a time, it is EIGHT legs with no partner: eight naked positions, which is
+ * the loudest thing a risk screen can say and is false. Read together it is four spreads
+ * with nothing left over. That difference is the whole reason spreadsAcross() exists.
+ */
+const twoAccounts = JSON.parse(readFileSync(new URL('./fixtures/mt5-hedge-report.json', import.meta.url), 'utf8'));
+const pair = Object.values(twoAccounts).map((rows) => parseMt5Report(rows));
+
+eq('the two reports are two different accounts',
+   pair.map((r) => r.account), ['100030', '100031']);
+
+const alone = pair.map((r) => spreadsFrom(r));
+eq('alone, neither report pairs a single spread', alone.map((f) => f.settled.length), [0, 0]);
+eq('and every leg looks like it had no partner', alone.map((f) => f.half.length), [4, 4]);
+
+const together = spreadsAcross(pair);
+eq('together, they are four spreads', together.settled.length, 4);
+eq('with nothing unpaired', [together.half.length, together.single.length, together.candidate.length], [0, 0, 0]);
+eq('each one spanning both accounts', together.settled.filter((s) => s.crossAccount).length, 4);
+eq('and both accounts are named', together.accounts, ['100030', '100031']);
+
+eq('each spread is one leg from each account',
+   together.settled.filter((s) => s.legs[0].account === s.legs[1].account).length, 0);
+eq('long one instrument, short the other',
+   together.settled.filter((s) => s.legs[0].side === s.legs[1].side).length, 0);
+
+/*
+ * The totals have to survive the pooling.
+ *
+ * Each report's own closed P&L is -0.04 and +7.78. Pairing must move P&L between spreads,
+ * never into or out of the set: if pooling changed the total, it would be inventing or
+ * losing a trade.
+ */
+const apart2 = pair.map((r) => Math.round(r.positions.reduce((t, x) => t + x.profit + x.commission + x.swap, 0) * 100) / 100);
+eq('the two reports\u2019 own totals', apart2, [-0.04, 7.78]);
+eq('and the paired spreads add to the same', summarise(together).net, Math.round((apart2[0] + apart2[1]) * 100) / 100);
+
+/*
+ * Position tickets repeat across accounts, so nothing may be keyed on the bare ticket.
+ */
+const collide = spreadsAcross([
+  { account: 'A', orders: [{ id: '7', comment: 'LADDER0030-ff01:A' }],
+    positions: [{ id: '7', symbol: 'WTI', side: 'buy', volume: 1, openedAt: at('09:00:00'), closedAt: at('10:00:00'), profit: 10, commission: 0, swap: 0 }] },
+  { account: 'B', orders: [{ id: '7', comment: 'LADDER0030-ff01:B' }],
+    positions: [{ id: '7', symbol: 'BRENT', side: 'sell', volume: 1, openedAt: at('09:00:01'), closedAt: at('10:00:00'), profit: -4, commission: 0, swap: 0 }] },
+]);
+eq('the same ticket number on two accounts is two legs', collide.settled.length, 1);
+eq('and both are kept', collide.settled[0].legs.map((l) => l.account), ['A', 'B']);
+eq('netting both', collide.settled[0].net, 6);
+
+eq('one report through spreadsAcross is the same as spreadsFrom',
+   spreadsAcross([real]).settled.length, spreadsFrom(real).settled.length);
 
 eq('an empty report is empty, not an error', summarise(spreadsFrom({})).net, 0);
 eq('and so is one with nothing in it', spreadsFrom({ orders: [], positions: [] }).settled.length, 0);

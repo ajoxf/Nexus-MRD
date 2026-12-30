@@ -146,39 +146,28 @@ function splitByOpening(legs) {
 }
 
 /**
- * Read the spreads out of one MT5 report.
+ * The legs one report opened, with the account they belong to.
  *
- * `orders` and `positions` are the report's two sections, already parsed into objects.
- * An opening order and the position it opened share a ticket — that is MT5's own rule and
- * the only thing joining a comment to a P&L.
- *
- * Returns four lists, kept separate on purpose:
- *
- *   settled    both legs tagged with one id. These are spreads, and we can say so.
- *   candidate  a quote fill and a hedge that look like one spread but carry unrelated
- *              ids. Offered for a person to confirm, never counted as settled.
- *   half       one tagged leg whose partner is not in the report. Usually a spread whose
- *              second leg was refused and unwound — a naked leg, and worth seeing.
- *   single     everything else: hand-placed trades, and legs nothing could be made of.
+ * Split out from the pairing because a spread's two legs are often in two DIFFERENT
+ * reports: the algo can run leg A on one MT5 account and leg B on another, which is why
+ * the leg letter exists at all. Pairing therefore works on a pool of legs, not on a file.
  */
-export function spreadsFrom({ orders = [], positions = [] } = {}) {
+function legsOf({ orders = [], positions = [] } = {}, account = "") {
   const byTicket = new Map();
   for (const p of positions) {
     const id = String(p?.id ?? "").trim();
     if (id) byTicket.set(id, p);
   }
 
-  const opened = [];
-  const closes = [];
+  const opened = [], closes = [];
   for (const o of orders) {
     const id = String(o?.id ?? "").trim();
     const seen = classifyComment(o?.comment);
-    if (seen.kind === "close") { closes.push({ id, ...seen }); continue; }
+    if (seen.kind === "close") { closes.push({ id, account, ...seen }); continue; }
 
     /*
      * An order with no position behind it never became a trade — a cancelled or rejected
-     * pending. It is evidence about intent, not about the book, and the book is what this
-     * is for.
+     * pending. It is evidence about intent, and this is a reading of the book.
      */
     const position = byTicket.get(id);
     if (!position) continue;
@@ -186,6 +175,13 @@ export function spreadsFrom({ orders = [], positions = [] } = {}) {
     opened.push({
       ...seen,
       id,
+      account,
+      /*
+       * Position tickets are unique WITHIN an account and not across accounts. Two reports
+       * from one broker can each carry a position 3970, and keying anything on the bare
+       * ticket would let one account's leg stand in for the other's.
+       */
+      uid: `${account}|${id}`,
       symbol: String(position.symbol ?? "").trim(),
       side: String(position.side ?? "").trim().toLowerCase(),
       volume: num(position.volume),
@@ -194,6 +190,58 @@ export function spreadsFrom({ orders = [], positions = [] } = {}) {
       closedAt: mt5Time(position.closedAt),
       position,
     });
+  }
+  return { opened, closes };
+}
+
+/**
+ * Read the spreads out of ONE MT5 report.
+ *
+ * A spread whose other leg is on another account cannot be paired from one file. Use
+ * spreadsAcross() with every report the trader has uploaded for that.
+ */
+export function spreadsFrom(report) {
+  return spreadsAcross([report ?? {}]);
+}
+
+/**
+ * Read the spreads out of SEVERAL reports at once.
+ *
+ * ---------------------------------------------------------------------------
+ * WHY THIS IS NOT ONE REPORT AT A TIME
+ * ---------------------------------------------------------------------------
+ * The placing algo is built to run the two legs of a spread on two separate MT5 accounts —
+ * that is what `leg_a` and `leg_b` are in its configuration, and it is why a leg is stamped
+ * `:A` or `:B` rather than just "the other one". When a desk is set up that way, one
+ * account's report holds HALF of every spread.
+ *
+ * Read a file at a time, that desk sees a screen full of single legs and, worse, a screen
+ * full of legs reported as having had no partner — which is the alarm a naked position
+ * raises. Pooling the legs first turns the same data into the spreads it actually was.
+ *
+ * The same `LADDER…:A` / `:B` id appears in BOTH reports, so the pairing is as certain
+ * across accounts as it is within one. The quote-and-hedge route stays a candidate, as
+ * ever: a resting limit on one account and its cover on another still carry unrelated ids.
+ *
+ * Each entry is `{ account, orders, positions }`. Reports with no account named still work;
+ * they are pooled under "".
+ *
+ * Returns four lists, kept separate on purpose:
+ *
+ *   settled    both legs tagged with one id. These are spreads, and we can say so.
+ *   candidate  a quote fill and a hedge that look like one spread but carry unrelated
+ *              ids. Offered for a person to confirm, never counted as settled.
+ *   half       one tagged leg whose partner is in none of the reports given. Either a
+ *              spread whose second leg was refused and unwound, or an account whose
+ *              partner report has not been uploaded — the screen must not confuse the two.
+ *   single     everything else: hand-placed trades, and legs nothing could be made of.
+ */
+export function spreadsAcross(reports = []) {
+  const opened = [], closes = [];
+  for (const r of reports ?? []) {
+    const got = legsOf(r, String(r?.account ?? "").trim());
+    opened.push(...got.opened);
+    closes.push(...got.closes);
   }
 
   const settled = [];
@@ -213,10 +261,10 @@ export function spreadsFrom({ orders = [], positions = [] } = {}) {
         settled.push(makeSpread(key, ordered, "tagged"));
       } else {
         /*
-         * A lone :A or :B. The algo sends leg A, and on a refusal takes it straight back
-         * off under UNWIND — so this is what a spread that never completed looks like
-         * afterwards. Reported rather than quietly dropped: a leg that was naked, even
-         * briefly, is the thing a risk desk most wants to know happened.
+         * A lone :A or :B. Either the partner leg was refused and unwound — a position that
+         * was briefly naked — or it is sitting in a report that has not been uploaded. The
+         * screen says which by whether other accounts are present, because treating an
+         * un-uploaded file as a naked position cries wolf.
          */
         for (const leg of run) half.push(makeSpread(key, [leg], "half"));
       }
@@ -232,7 +280,7 @@ export function spreadsFrom({ orders = [], positions = [] } = {}) {
   for (const quote of quotes) {
     let best = null;
     for (const hedge of hedges) {
-      if (takenHedges.has(hedge.id)) continue;
+      if (takenHedges.has(hedge.uid)) continue;
       if (hedge.symbol === quote.symbol) continue;          // a spread has two instruments
       if (hedge.side === quote.side) continue;              // and opposite sides
       if (quote.openedAt === null || hedge.openedAt === null) continue;
@@ -241,7 +289,7 @@ export function spreadsFrom({ orders = [], positions = [] } = {}) {
       if (!best || apart < best.apart) best = { hedge, apart };
     }
     if (best) {
-      takenHedges.add(best.hedge.id);
+      takenHedges.add(best.hedge.uid);
       const spread = makeSpread(`${quote.key}+${best.hedge.key}`, [quote, best.hedge], "candidate");
       spread.apartSec = best.apart;
       candidate.push(spread);
@@ -251,7 +299,7 @@ export function spreadsFrom({ orders = [], positions = [] } = {}) {
   }
 
   for (const hedge of hedges) {
-    if (!takenHedges.has(hedge.id)) single.push(makeSpread(hedge.key, [hedge], "single"));
+    if (!takenHedges.has(hedge.uid)) single.push(makeSpread(hedge.key, [hedge], "single"));
   }
   for (const leg of opened.filter((l) => l.kind === "manual")) {
     single.push(makeSpread(null, [leg], "single"));
@@ -260,7 +308,7 @@ export function spreadsFrom({ orders = [], positions = [] } = {}) {
   const byTime = (a, b) => (a.openedAt ?? 0) - (b.openedAt ?? 0);
   settled.sort(byTime); candidate.sort(byTime); half.sort(byTime); single.sort(byTime);
 
-  return { settled, candidate, half, single, closes };
+  return { settled, candidate, half, single, closes, accounts: [...new Set(opened.map((l) => l.account))].filter(Boolean).sort() };
 }
 
 function makeSpread(key, legs, confidence) {
@@ -268,12 +316,15 @@ function makeSpread(key, legs, confidence) {
     key,
     confidence,
     legs: legs.map((l) => ({
-      id: l.id, symbol: l.symbol, side: l.side, volume: l.volume,
+      id: l.id, account: l.account ?? "", symbol: l.symbol, side: l.side, volume: l.volume,
       net: round2(l.net), leg: l.leg ?? null, tag: l.key ?? null,
       openPrice: l.position?.openPrice ?? null,
       closePrice: l.position?.closePrice ?? null,
     })),
     net: round2(legs.reduce((s, l) => s + l.net, 0)),
+    // Worth saying on screen: a spread paired across two accounts is one trade that no
+    // single statement shows, and a trader reconciling against one of them will not find it.
+    crossAccount: new Set(legs.map((l) => l.account ?? "")).size > 1,
     openedAt: legs.reduce((a, l) => (a === null ? l.openedAt : Math.min(a, l.openedAt ?? a)), null),
     closedAt: legs.reduce((a, l) => (a === null ? l.closedAt : Math.max(a, l.closedAt ?? a)), null),
   };
@@ -323,16 +374,33 @@ export function summarise(found) {
  * broker holds. An unknown instrument returns null — which the screen shows as "set this"
  * rather than as a margin of zero, because zero is a number a person will believe.
  */
-export function legMargin(leg, { sizes = {}, leverage = null } = {}) {
-  const units = Number(sizes?.[leg?.symbol]);
+export function legMargin(leg, { specs = {}, leverage = null } = {}) {
+  const spec = specs?.[leg?.symbol] ?? {};
+  const units = Number(spec.size);
   const price = Number(leg?.openPrice);
   const lots = Number(leg?.volume);
-  const lev = Number(leverage);
   if (!Number.isFinite(units) || units <= 0) return { notional: null, margin: null, why: "no contract size" };
-  if (!Number.isFinite(lev) || lev <= 0) return { notional: null, margin: null, why: "no leverage" };
   if (!Number.isFinite(price) || !Number.isFinite(lots)) return { notional: null, margin: null, why: "no entry price" };
   const notional = lots * units * price;
-  return { notional: round2(notional), margin: round2(notional / lev), why: null };
+
+  /*
+   * A MARGIN typed against the instrument beats any leverage.
+   *
+   * The two are different claims. Leverage says "hold a fraction of what it is worth", and
+   * follows the price. A margin per lot is a figure the broker has fixed and will hold
+   * whatever the market does — an exchange's initial margin, or a number on an agreement.
+   * Where a trader has been told one, that is the fact and the fraction is the estimate, so
+   * the fact wins. This is the same order scenario.js uses, deliberately: two places in one
+   * product disagreeing about what a position ties up is worse than either answer.
+   */
+  const fixed = Number(spec.margin);
+  if (Number.isFinite(fixed) && fixed > 0) {
+    return { notional: round2(notional), margin: round2(lots * fixed), why: null, basis: "margin" };
+  }
+
+  const lev = Number(spec.lev) || Number(leverage);
+  if (!Number.isFinite(lev) || lev <= 0) return { notional: round2(notional), margin: null, why: "no margin or leverage" };
+  return { notional: round2(notional), margin: round2(notional / lev), why: null, basis: "leverage" };
 }
 
 /**
@@ -360,13 +428,28 @@ export function spreadMargin(spread, opts) {
   };
 }
 
-/** Every instrument in a report, so the settings screen can ask about the ones it lacks. */
-export function instrumentsIn(found, sizes = {}) {
+/**
+ * Every instrument across these spreads, and what is set against it.
+ *
+ * `basis` is what its margin would be worked out from: a fixed margin per lot, a leverage
+ * of its own, the account's leverage, or nothing at all. The screen asks only for what is
+ * missing — and an instrument with no contract size is missing whatever else is set, since
+ * both routes multiply by it.
+ */
+export function instrumentsIn(found, specs = {}, leverage = null) {
   const seen = new Set();
   for (const list of [found?.settled, found?.candidate, found?.half, found?.single]) {
     for (const s of list ?? []) for (const l of s.legs) if (l.symbol) seen.add(l.symbol);
   }
-  return [...seen].sort().map((symbol) => ({ symbol, units: Number(sizes?.[symbol]) || null }));
+  return [...seen].sort().map((symbol) => {
+    const spec = specs?.[symbol] ?? {};
+    const units = Number(spec.size) > 0 ? Number(spec.size) : null;
+    const fixed = Number(spec.margin) > 0 ? Number(spec.margin) : null;
+    const own = Number(spec.lev) > 0 ? Number(spec.lev) : null;
+    const acct = Number(leverage) > 0 ? Number(leverage) : null;
+    const basis = fixed ? "margin" : own ? "leverage" : acct ? "account" : "none";
+    return { symbol, units, margin: fixed, lev: own, basis, ready: Boolean(units) && basis !== "none" };
+  });
 }
 
 /**

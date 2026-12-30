@@ -29,8 +29,9 @@ import { authErrorCopy } from "./lib/auth-errors.js";
 import { reconstructionDays, buildSeries, snapshotRows, mergeSnapshot, endOfDay, dayKey, METRICS, valueOf, realizedByDay, winLossByDay, tradedByDay, dayProducts, dailyRows, dailyCsv } from "./lib/history.js";
 import { FIELDS, parseCsvFile, parsePastedText, mappingFor, rowsToFills, classifyFills, estimateSizes, ORIENT_TEMPLATE_CSV, MT5_TEMPLATE_CSV } from "./lib/csv.js";
 import { defaultSize, sizeOf } from "./lib/contracts.js";
-import { spreadsFrom, summarise as mt5Summarise, legMargin, spreadMargin, peakMargin, instrumentsIn } from "./lib/mt5Spreads.js";
+import { spreadsAcross, summarise as mt5Summarise, legMargin, spreadMargin, peakMargin, instrumentsIn } from "./lib/mt5Spreads.js";
 import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf } from "./lib/mt5Report.js";
+import { summaryRows, monthsIn } from "./lib/cumulative.js";
 
 // ---------- defaults ----------
 const ORIENT_PRODUCTS = {
@@ -2714,6 +2715,117 @@ function Book({ pf, settings, view, addFills, reloadFills }) {
   );
 }
 
+/*
+ * Every account, one table, for a range the trader picks.
+ *
+ * The desk runs across three brokers and until now the only way to answer "how did the
+ * month go" was to add three screens up by hand. This is that sum.
+ *
+ * What it will NOT do is add currencies together. Where the accounts disagree the total is
+ * withheld and says why, rather than printing a figure that looks authoritative and means
+ * nothing — somebody could size a position on it.
+ */
+function CumulativePanel({ pf, settings, charges, goSettings }) {
+  const hidden = Boolean(settings?.prefs?.hideFigures);
+  const months = useMemo(() => monthsIn(pf.book.realized), [pf.book.realized]);
+  /*
+   * Opens on the latest month that has trading in it, not on "today".
+   *
+   * A desk looking at this on the 1st wants December, not an empty January — and an empty
+   * table on first sight reads as a product that does not work rather than as a month that
+   * has not started.
+   */
+  const [range, setRange] = useState(() => (months[0] ? { from: months[0].from, to: months[0].to } : { from: "", to: "" }));
+
+  const accounts = useMemo(() => pf.accounts.map((a) => ({
+    id: a.id, name: a.name || a.id, capital: a.capital, currency: a.currency || "USD",
+  })), [pf.accounts]);
+  const openPnl = useMemo(() => Object.fromEntries(pf.accounts.map((a) => [a.id, a.upnl])), [pf.accounts]);
+
+  const { rows, total } = useMemo(
+    () => summaryRows({ accounts, realized: pf.book.realized, charges, openPnl, from: range.from || null, to: range.to || null }),
+    [accounts, pf.book.realized, charges, openPnl, range],
+  );
+
+  const cents = (v) => (v === null || v === undefined || !isFinite(v) ? "—" : (v < 0 ? "-" : "") + "$" + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const show = (v) => (hidden ? "•••" : cents(v));
+  const pct = (v) => (v === null || v === undefined ? "—" : `${v.toFixed(2)}%`);
+  const pc = (v) => (v > 0 ? "ok" : v < 0 ? "bad" : "");
+  const label = months.find((m) => m.from === range.from && m.to === range.to)?.label;
+
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>All brokers<span className="dim">{label ? label : "the range below"}</span></h2>
+        <div className="actions">
+          {months.slice(0, 3).map((m) => (
+            <button key={m.key} className={`btn ghost${range.from === m.from && range.to === m.to ? " on" : ""}`}
+              onClick={() => setRange({ from: m.from, to: m.to })}>{m.label}</button>
+          ))}
+          <input className="cell" type="date" value={range.from} aria-label="From"
+            onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} />
+          <input className="cell" type="date" value={range.to} aria-label="To"
+            onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} />
+        </div>
+      </div>
+
+      <div className="tw">
+        <table>
+          <thead><tr>
+            <th className="txt">Sr</th><th className="txt">Broker</th><th>Capital deployed</th>
+            <th>P&amp;L</th><th>Fees</th><th>Net P&amp;L</th><th>Open P&amp;L</th><th>Return on capital</th>
+          </tr></thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={r.id}>
+                <td className="txt faint">{i + 1}</td>
+                <td className="txt">{r.name}{r.currency !== "USD" && <span className="faint"> · {r.currency}</span>}</td>
+                <td>{r.capital > 0 ? show(r.capital) : <button className="linklike" onClick={goSettings}>set it</button>}</td>
+                <td className={pc(r.gross)}>{show(r.gross)}</td>
+                <td className={r.fees ? "bad" : "faint"}>{r.fees ? show(r.fees) : "—"}</td>
+                <td className={pc(r.net)}><b>{show(r.net)}</b></td>
+                <td className={pc(r.open)}>{hidden ? "•••" : r.open ? cents(r.open) : <span className="faint">—</span>}</td>
+                <td className={pc(r.returnPct)}>{hidden ? "•••" : r.returnPct === null ? <span className="faint">no capital set</span> : <b>{pct(r.returnPct)}</b>}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            {total.mixed ? (
+              <tr><td colSpan={8} className="txt warn">
+                These accounts are held in {total.currencies.join(" and ")}, so there is no honest total:
+                adding them would produce a figure that means nothing. Each row above stands on its own.
+              </td></tr>
+            ) : (
+              <tr>
+                <td className="txt"></td><td className="txt"><b>Total</b></td>
+                <td><b>{show(total.capital)}</b></td>
+                <td className={pc(total.gross)}>{show(total.gross)}</td>
+                <td className={total.fees ? "bad" : "faint"}>{total.fees ? show(total.fees) : "—"}</td>
+                <td className={pc(total.net)}><b>{show(total.net)}</b></td>
+                <td className={pc(total.open)}>{hidden ? "•••" : total.open ? cents(total.open) : <span className="faint">—</span>}</td>
+                <td className={pc(total.returnPct)}>{hidden ? "•••" : total.returnPct === null ? <span className="faint">—</span> : <b>{pct(total.returnPct)}</b>}</td>
+              </tr>
+            )}
+          </tfoot>
+        </table>
+      </div>
+
+      <div className="pb" style={{ paddingTop: 9 }}>
+        <p className="faint" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+          <b>P&amp;L is realised</b> — trades squared off inside the dates, which is what ties to a
+          statement. Open P&amp;L is where the held positions stand <i>now</i> and is not in the return,
+          because a month's return should not keep moving after the month has ended.
+          {" "}Fees are the commission and exchange charges carried on the fills. Standing charges from
+          the statements — platform, market data — are <b>not</b> in this column yet; they are itemised
+          on the Analysis tab, and folding them in means matching a statement account to a broker here,
+          which is worth getting right rather than quickly.
+          {" "}Capital deployed is what each account is set to in <button className="linklike" onClick={goSettings}>Settings</button>.
+        </p>
+      </div>
+    </section>
+  );
+}
+
 function Dashboard({ pf, settings, view, setView, fills, setMark, addFills, reloadFills, goFills, goSettings, goScen }) {
   const L = settings.limits;
   const all = view === "all";
@@ -2721,6 +2833,7 @@ function Dashboard({ pf, settings, view, setView, fills, setMark, addFills, relo
   const accts = all ? pf.accounts : pf.accounts.filter((a) => a.id === view);
   const scen = settings.brokers.filter((b) => all || b.id === view).map((b) => ({ b, ...scenarioFor(pf, settings, b) }));
   const tName = { min: `your ${L.minRatio}% minimum`, call: "the margin call level", stop: "the stop-out level" }[settings.scenario.target];
+  const summaryCharges = useMemo(() => [], []);
 
 
   /*
@@ -2812,6 +2925,16 @@ function Dashboard({ pf, settings, view, setView, fills, setMark, addFills, relo
   return (
     <div className="grid-dash">
       <div className="col">
+      {/*
+        * The whole desk first, then this account.
+        *
+        * Every other panel here answers "what am I holding"; this one answers "how did the
+        * month go", which is the question that gets asked out loud. It stays above the rest
+        * and it ignores the account filter deliberately — its whole purpose is the sum
+        * across brokers, and filtering it to one would make it a worse version of the panels
+        * underneath.
+        */}
+      {all && <CumulativePanel pf={pf} settings={settings} charges={summaryCharges} goSettings={goSettings} />}
       {/*
         * Ordered the way the morning is read: what am I holding, what did I just close,
         * then the book behind both. Book by product is the reference view — every product
@@ -3092,35 +3215,49 @@ function Mt5Panel({ settings, setSettings }) {
    */
   const brokerIx = (settings?.brokers ?? []).findIndex((b) => b.id === "mt5");
   const broker = brokerIx >= 0 ? settings.brokers[brokerIx] : null;
-  const sizes = useMemo(() => {
-    const out = {};
-    for (const [sym, spec] of Object.entries(broker?.products ?? {})) {
-      const n = Number(spec?.size);
-      if (Number.isFinite(n) && n > 0) out[sym] = n;
-    }
-    return out;
-  }, [broker]);
+  const specs = useMemo(() => ({ ...(broker?.products ?? {}) }), [broker]);
   const leverage = Number(broker?.leverage) || null;
-  const opts = useMemo(() => ({ sizes, leverage }), [sizes, leverage]);
+  const opts = useMemo(() => ({ specs, leverage }), [specs, leverage]);
 
   const current = reports?.[pick] ?? reports?.[0] ?? null;
-  const found = useMemo(() => (current ? spreadsFrom(current.report) : null), [current]);
+
+  /*
+   * EVERY report at once, not the selected one.
+   *
+   * The placing algo can run leg A on one MT5 account and leg B on another, and when it
+   * does, one account's report holds half of every spread. Read a file at a time, that desk
+   * sees a screen of single legs and, worse, a screen of legs reported as having had no
+   * partner — which is the alarm a naked position raises, and it would be false. Pooling
+   * first turns the same files into the spreads they actually were.
+   */
+  const found = useMemo(() => spreadsAcross((reports ?? []).map((r) => r.report)), [reports]);
   const sum = useMemo(() => (found ? mt5Summarise(found) : null), [found]);
   const funds = current ? fundsOf(current.report) : null;
-  const instruments = useMemo(() => (found ? instrumentsIn(found, sizes) : []), [found, sizes]);
-  const unset = instruments.filter((i) => i.units === null);
+  const instruments = useMemo(() => (found ? instrumentsIn(found, specs, leverage) : []), [found, specs, leverage]);
+  const unset = instruments.filter((i) => !i.ready);
   const peak = useMemo(() => (found ? peakMargin(found.settled, opts) : null), [found, opts]);
+  const crossing = found ? found.settled.filter((x) => x.crossAccount).length : 0;
 
-  const setSize = (symbol, value) => {
+  /*
+   * One writer for every field on an instrument, so the three cannot drift apart.
+   *
+   * `size` is units per lot. `margin` is a fixed margin per lot the broker has told the
+   * trader. `lev` is a leverage for this instrument alone. Margin beats leverage where both
+   * are set — the same order scenario.js uses, because two places in one product disagreeing
+   * about what a position ties up is worse than either answer.
+   */
+  const setField = (symbol, field, value) => {
     if (brokerIx < 0) return;
-    const n = Number(String(value).replace(/[\s,]/g, ""));
+    const raw = String(value ?? "").replace(/[\s,]/g, "");
+    const n = Number(raw);
+    const kept = raw !== "" && Number.isFinite(n) && n > 0 ? n : "";
     setSettings({
       ...settings,
       brokers: settings.brokers.map((b, i) => (i !== brokerIx ? b : {
         ...b,
         products: {
           ...(b.products ?? {}),
-          [symbol]: { ...(b.products?.[symbol] ?? { margin: "", lev: "", note: "" }), size: Number.isFinite(n) && n > 0 ? n : "" },
+          [symbol]: { ...(b.products?.[symbol] ?? { size: "", margin: "", lev: "", note: "" }), [field]: kept },
         },
       })),
     });
@@ -3187,7 +3324,11 @@ function Mt5Panel({ settings, setSettings }) {
   return (
     <section className="panel">
       <div className="ph">
-        <h2>MT5 spreads<span className="dim">read from the comment on each opening order</span></h2>
+        <h2>MT5 spreads<span className="dim">
+          {found.accounts.length > 1
+            ? `paired across ${found.accounts.length} accounts`
+            : "read from the comment on each opening order"}
+        </span></h2>
         <div className="actions">
           <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls" multiple hidden
             onChange={(e) => upload([...(e.target.files || [])])} />
@@ -3233,10 +3374,13 @@ function Mt5Panel({ settings, setSettings }) {
           <div className="strip">
             <div className="kpi"><label>Spreads</label><b>{found.settled.length}</b>
               <span className="faint" style={{ fontSize: 11 }}>
-                {found.settled.length * 2} legs{found.half.length ? `, ${found.half.length} unpaired` : ", none unpaired"}
+                {crossing ? `${crossing} across two accounts` : `${found.settled.length * 2} legs`}
+                {found.half.length ? `, ${found.half.length} unpaired` : ", none unpaired"}
               </span></div>
             <div className="kpi"><label>Net P&amp;L</label><b className={pc(sum.net)}>{show(sum.net)}</b>
-              <span className="faint" style={{ fontSize: 11 }}>every leg in this report</span></div>
+              <span className="faint" style={{ fontSize: 11 }}>
+                {reports.length > 1 ? `every leg across ${reports.length} reports` : "every leg in this report"}
+              </span></div>
             <div className="kpi"><label>Peak margin</label>
               <b>{unset.length ? <span className="faint">set sizes</span> : show(peak.peak)}</b>
               <span className="faint" style={{ fontSize: 11 }}>{leverage ? `at ${leverage}× on notional` : "no leverage set"}</span></div>
@@ -3285,7 +3429,9 @@ function Mt5Panel({ settings, setSettings }) {
                         <td>{m.notional === null ? <span className="faint">—</span> : show(m.notional)}</td>
                         <td>{m.margin === null ? <span className="faint">{m.missing[0] ?? "—"}</span> : show(m.margin)}</td>
                         <td className={pc(s.net)}><b>{show(s.net)}</b></td>
-                        <td className="txt"><span className="pill ok">paired</span></td>
+                        <td className="txt"><span className="pill ok">paired</span>
+                          {s.crossAccount && <span className="pill dim" style={{ marginLeft: 4 }}
+                            title="One leg on each account — a trade no single statement shows">2 accounts</span>}</td>
                       </tr>
                       {isOpen && (
                         <tr><td colSpan={8} style={{ background: "var(--panel2)" }}>
@@ -3299,7 +3445,8 @@ function Mt5Panel({ settings, setSettings }) {
                                 const lm = legMargin(l, opts);
                                 return (
                                   <tr key={l.id}>
-                                    <td className="txt"><span className="legtag">{l.leg}</span> {l.symbol}</td>
+                                    <td className="txt"><span className="legtag">{l.leg}</span> {l.symbol}
+                                      {found.accounts.length > 1 && l.account && <span className="faint"> · {l.account}</span>}</td>
                                     <td className="txt"><span className={`pill ${l.side === "buy" ? "ok" : "bad"}`}>{l.side}</span></td>
                                     <td>{lots(l.volume)}</td>
                                     <td>{px(l.openPrice)}</td>
@@ -3362,9 +3509,11 @@ function Mt5Panel({ settings, setSettings }) {
             <div className="pb">
               <h3 style={{ margin: "2px 0 7px", fontSize: 13 }}>One leg only</h3>
               <p className="faint" style={{ marginTop: 0, fontSize: 11.5, lineHeight: 1.6 }}>
-                The algo sends leg A first; if leg B is refused it takes A straight back off under
-                <code> UNWIND</code>. What survives in the report is a lone leg — however briefly, this
-                was one side of a market with nothing against it.
+                Either the partner leg was refused and taken straight back off under <code>UNWIND</code> —
+                a position that was, however briefly, one side of a market with nothing against it — or it
+                is sitting in a report you have not uploaded. The algo can run leg A on one MT5 account
+                and leg B on another{found.accounts.length > 1 ? `; ${found.accounts.length} accounts are loaded here` : ", and only one account is loaded here"}.
+                Upload the other account's report and these pair themselves.
               </p>
               <div className="tw"><table>
                 <thead><tr><th className="txt">Opened</th><th className="txt">Leg</th><th>Lots</th>
@@ -3398,23 +3547,47 @@ function Mt5Panel({ settings, setSettings }) {
                 An unset size is not a margin of zero.
               </div>
             )}
-            <div className="fields">
-              {instruments.map((i) => (
-                <F key={i.symbol} label={`${i.symbol} — units per lot`}>
-                  <input className="in" defaultValue={i.units ?? ""} placeholder="not set"
-                    onBlur={(e) => setSize(i.symbol, e.target.value)} />
-                </F>
-              ))}
-              <F label="Leverage" hint="margin = notional ÷ this">
-                <select className="in" value={leverage ?? 100} onChange={(e) => setLeverage(e.target.value)}>
+            <div className="tw">
+              <table>
+                <thead><tr>
+                  <th className="txt">Instrument</th><th>Units per lot</th>
+                  <th className="txt">Worked out from</th><th>Leverage</th><th>Margin per lot</th>
+                </tr></thead>
+                <tbody>
+                  {instruments.map((i) => (
+                    <tr key={i.symbol}>
+                      <td className="txt">{i.symbol}</td>
+                      <td><input className="in cell" style={{ maxWidth: 110, textAlign: "right" }} defaultValue={i.units ?? ""} placeholder="not set"
+                        onBlur={(e) => setField(i.symbol, "size", e.target.value)} aria-label={`Units per lot for ${i.symbol}`} /></td>
+                      <td className="txt">
+                        {i.basis === "margin" ? <span className="pill ok">margin per lot</span>
+                          : i.basis === "leverage" ? <span className="pill dim">its own leverage</span>
+                          : i.basis === "account" ? <span className="faint">the account's {leverage}×</span>
+                          : <span className="warn">nothing set</span>}
+                      </td>
+                      <td><input className="in cell" style={{ maxWidth: 110, textAlign: "right" }} defaultValue={i.lev ?? ""} placeholder={leverage ? `${leverage} (account)` : "not set"}
+                        onBlur={(e) => setField(i.symbol, "lev", e.target.value)} aria-label={`Leverage for ${i.symbol}`} /></td>
+                      <td><input className="in cell" style={{ maxWidth: 110, textAlign: "right" }} defaultValue={i.margin ?? ""} placeholder="not set"
+                        onBlur={(e) => setField(i.symbol, "margin", e.target.value)} aria-label={`Margin per lot for ${i.symbol}`} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="fields" style={{ marginTop: 10 }}>
+              <F label="The account's leverage" hint="used where an instrument sets neither">
+                <select className="in" style={{ maxWidth: 140 }} value={leverage ?? 100} onChange={(e) => setLeverage(e.target.value)}>
                   {LEVERAGES.map((l) => <option key={l} value={l}>{l}×</option>)}
                 </select>
               </F>
             </div>
             <p className="faint" style={{ margin: "9px 0 0", fontSize: 11.5, lineHeight: 1.6 }}>
-              Margin per leg = lots × units per lot × entry price ÷ leverage, and a spread's margin is the
-              two legs <b>added together — no offset</b>. These are the MT5 account's own settings, shared
-              with the Risk and Scenarios tabs.
+              <b>Margin per lot wins where you set one.</b> It is a figure the broker has fixed and will
+              hold whatever the market does; a leverage says "hold a fraction of what it is worth" and
+              follows the price. Where you have been told a margin, that is the fact and the fraction is
+              the estimate. Otherwise margin per leg = lots × units per lot × entry price ÷ leverage.
+              Either way a spread's margin is the two legs <b>added together — no offset</b>. These are
+              the MT5 account's own settings, shared with the Risk and Scenarios tabs.
               {current.report.leverage && leverage && current.report.leverage !== leverage ? (
                 <> The report itself prints <b>1:{current.report.leverage}</b>, which is <b>not</b> what
                 margin is worked out at here — at {current.report.leverage}× these figures would be{" "}
