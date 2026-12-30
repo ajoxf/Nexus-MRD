@@ -33,7 +33,7 @@ import { spreadsAcross, summarise as mt5Summarise, legMargin, spreadMargin, peak
 import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf, fillsFromMt5Report, statedProfit, mt5BrokerId, mt5BrokerName } from "./lib/mt5Report.js";
 import { summaryRows, monthsIn } from "./lib/cumulative.js";
 import { accountSources, needsAccountNumbers, kindMeta, KINDS } from "./lib/accountKinds.js";
-import { looksLikeLoginId, normaliseLoginId } from "./lib/logins.js";
+import { looksLikeLoginId, normaliseLoginId, lockState } from "./lib/logins.js";
 
 // ---------- defaults ----------
 const ORIENT_PRODUCTS = {
@@ -682,6 +682,7 @@ const ADMIN_TABS = [
   { path: "/admin", label: "Overview" },
   { path: "/admin/customers", label: "Customers" },
   { path: "/admin/usage", label: "Usage" },
+  { path: "/admin/logins", label: "Logins" },
   { path: "/admin/codes", label: "Codes" },
   { path: "/admin/payments", label: "Payments" },
   { path: "/admin/affiliates", label: "Affiliates" },
@@ -809,6 +810,7 @@ function AdminPage({ user, path }) {
         <>
       {tab.path === "/admin" && <AdminOverview rows={rows} onRefresh={load} />}
       {tab.path === "/admin/customers" && <AdminCustomers rows={rows} busy={busy} onSet={setSub} onSaved={load} onRefresh={load} />}
+      {tab.path === "/admin/logins" && <AdminLogins rows={rows} onRefresh={load} />}
       {tab.path === "/admin/usage" && <AdminUsage rows={rows} />}
       {tab.path === "/admin/codes" && <AdminCodes />}
       {tab.path === "/admin/payments" && <AdminPayments />}
@@ -996,6 +998,152 @@ function AdminCustomers({ rows, busy, onSet, onSaved, onRefresh }) {
  * redeemable, and how much it buys — and conflating them is how somebody ends up with a
  * code that expired before they opened the email.
  */
+/*
+ * Issuing and repairing client logins.
+ *
+ * Its own tab rather than more columns on Customers: issuing a credential is a different
+ * job from changing somebody's subscription, done at a different moment, and a screen where
+ * both live is one where the wrong button is one row away from the right one.
+ *
+ * Everything here is an action a person takes on behalf of somebody who cannot do it
+ * themselves. The server checks the admins table on every one of them; this screen is a
+ * convenience, never the lock.
+ */
+function AdminLogins({ rows, onRefresh }) {
+  const [busy, setBusy] = useState(null);
+  const [err, setErr] = useState(null);
+  /*
+   * The one-time password, held in this component and nowhere else.
+   *
+   * Not in the row, not in a toast that reappears, not written back to the server. It is on
+   * screen until the admin dismisses it or leaves, and then it is gone — if they lose it
+   * before passing it on, the answer is to issue another, not to look it up.
+   */
+  const [issued, setIssued] = useState(null);
+
+  const act = async (row, action, confirmText) => {
+    if (confirmText && !window.confirm(confirmText)) return;
+    setBusy(`${row.id}|${action}`); setErr(null);
+    try {
+      const r = await fetch("/api/admin/client-login", {
+        method: "POST",
+        headers: await authHeader(),
+        body: JSON.stringify({ action, userId: row.id }),
+      });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || "That did not work.");
+      if (body.tempPassword) setIssued({ email: row.email, loginId: body.loginId, tempPassword: body.tempPassword });
+      await onRefresh?.();
+    } catch (e) { setErr(e.message); } finally { setBusy(null); }
+  };
+
+  const lockedUntil = (login) => {
+    if (!login) return null;
+    const s = lockState({ failures: login.failures, lastFailureAt: login.last_failure_at });
+    return s.locked ? s.until : null;
+  };
+  const day = (v) => (v ? new Date(v).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "2-digit" }) : "—");
+
+  if (rows === null) return <div className="empty">Loading…</div>;
+
+  return (
+    <>
+      {issued && (
+        <section className="panel">
+          <div className="ph">
+            <h2>Hand these over<span className="dim">shown once</span></h2>
+            <div className="actions"><button className="btn ghost" onClick={() => setIssued(null)}>Done</button></div>
+          </div>
+          <div className="pb">
+            <p style={{ marginTop: 0 }}>
+              Login ID <b className="num" style={{ fontSize: 20 }}>{issued.loginId}</b>
+              {" · "}temporary password <b className="num" style={{ fontSize: 20 }}>{issued.tempPassword}</b>
+            </p>
+            <p className="faint" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+              For {issued.email}. <b>This password is not stored anywhere</b> — it exists on this screen and
+              nowhere else, so copy it before you close this. They will be made to choose their own the
+              first time they sign in, and if it is lost before then, issue another.
+            </p>
+          </div>
+        </section>
+      )}
+
+      <section className="panel">
+        <div className="ph">
+          <h2>Client logins<span className="dim">{rows.filter((r) => r.login).length} of {rows.length} issued</span></h2>
+        </div>
+        {err && <div className="pb" style={{ paddingBottom: 0 }}><div className="signin-err">{err}</div></div>}
+        <div className="tw">
+          <table>
+            <thead><tr>
+              <th className="txt">Account</th><th className="txt">Login ID</th><th className="txt">State</th>
+              <th className="txt">Last used</th><th className="txt"></th>
+            </tr></thead>
+            <tbody>
+              {rows.map((row) => {
+                const login = row.login;
+                const locked = lockedUntil(login);
+                const working = busy?.startsWith(`${row.id}|`);
+                return (
+                  <tr key={row.id}>
+                    <td className="txt">{row.crm?.full_name || row.email}
+                      {row.crm?.full_name && <div className="faint">{row.email}</div>}</td>
+                    <td className="txt">
+                      {login ? <b className="num">{login.login_id}</b> : <span className="faint">none yet</span>}
+                    </td>
+                    <td className="txt">
+                      {!login ? <span className="faint">—</span>
+                        : locked ? <span className="pill bad" title={`Until ${new Date(locked).toLocaleTimeString()}`}>locked</span>
+                        : login.status !== "active" ? <span className="pill bad">suspended</span>
+                        : login.must_change_password ? <span className="pill warn">must change password</span>
+                        : <span className="pill ok">active</span>}
+                    </td>
+                    <td className="txt dim">{login ? day(login.last_sign_in_at) : "—"}</td>
+                    <td className="txt">
+                      <div className="admin-set">
+                        {!login ? (
+                          <button className="btn" disabled={working}
+                            onClick={() => act(row, "issue", `Issue a login ID for ${row.email}?\n\nThis sets a temporary password, so their current one stops working.`)}>
+                            {working ? "…" : "Issue a login"}
+                          </button>
+                        ) : (
+                          <>
+                            <button className="btn ghost" disabled={working}
+                              onClick={() => act(row, "reset-password", `Reset the password for ${row.email}?\n\nTheir current password stops working immediately.`)}>
+                              Reset password
+                            </button>
+                            {locked && <button className="btn ghost" disabled={working}
+                              onClick={() => act(row, "clear-lockout")}>Clear lockout</button>}
+                            {login.status === "active"
+                              ? <button className="btn ghost" disabled={working}
+                                  onClick={() => act(row, "suspend", `Suspend the login for ${row.email}?\n\nTheir data is untouched and they can still sign in with their email address.`)}>Suspend</button>
+                              : <button className="btn ghost" disabled={working}
+                                  onClick={() => act(row, "resume")}>Resume</button>}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div className="pb" style={{ paddingTop: 9 }}>
+          <p className="faint" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+            Issuing a login <b>sets a temporary password</b>, so whatever the client is using now stops
+            working — tell them before you press it, not after.
+            {" "}Suspending stops the login and nothing else: their data is untouched and, while the email
+            door is still open, they can still sign in that way.
+            {" "}A lockout clears itself after fifteen minutes; the button is for a client on the phone who
+            cannot wait.
+          </p>
+        </div>
+      </section>
+    </>
+  );
+}
+
 function AdminCodes() {
   const [codes, setCodes] = useState(null);
   const [open, setOpen] = useState(false);

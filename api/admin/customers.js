@@ -41,6 +41,22 @@ export default async function handler(request, response) {
   const usage = new Map();
   if (Array.isArray(usageRows)) for (const row of usageRows) usage.set(row.user_id, row);
 
+  /*
+   * The login id each account signs in with, where the desk has issued one.
+   *
+   * Read with the service role because there is no policy for reading anybody else's row —
+   * ids are sequential, and one readable row belonging to another account is a list of every
+   * account that exists. The admin screen is the one place that legitimately sees them all.
+   *
+   * A missing table is not an error here: the migration may not be applied yet, and an admin
+   * screen that refuses to load because an optional feature is not set up is worse than one
+   * that shows a column of blanks.
+   */
+  const { data: loginRows } = await db
+    .from("client_logins")
+    .select("user_id, login_id, status, must_change_password, failures, last_failure_at, last_sign_in_at");
+  const byLogin = new Map((loginRows ?? []).map((l) => [l.user_id, l]));
+
   const byUser = new Map((subs ?? []).map((s) => [s.user_id, s]));
   const byCrm = new Map((crm ?? []).map((c) => [c.user_id, c]));
   const customers = (page?.users ?? []).map((u) => ({
@@ -54,6 +70,7 @@ export default async function handler(request, response) {
     crm: byCrm.get(u.id) ?? null,
     usage: usage.get(u.id) ?? null,
     fills: Number(usage.get(u.id)?.fills ?? 0),
+    login: byLogin.get(u.id) ?? null,
   }));
 
   customers.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
