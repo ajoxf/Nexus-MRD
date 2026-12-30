@@ -39,13 +39,13 @@ eq('every one is tagged as coming from a report',
  * that never held it - which gives every closed trade a wrong P&L while the total still
  * looks right.
  *
- * Three logins went in under one id before this existed. Their realised figures were
- * -$129.90, -$204.70 and -$1,399.00, and the screen showed one number.
+ * This is not hypothetical: three logins went in under one id before this existed, and the
+ * screen showed a single figure for all of them.
  */
 eq('the fills land on this login\u2019s own account',
    [...new Set(fills.map((f) => f.broker))], ['mt5:900001']);
-eq('the id is derived from the login', mt5BrokerId('100156'), 'mt5:100156');
-eq('and reads as an account, not an id', mt5BrokerName('100156'), 'MT5 \u00b7 100156');
+eq('the id is derived from the login', mt5BrokerId('900020'), 'mt5:900020');
+eq('and reads as an account, not an id', mt5BrokerName('900020'), 'MT5 \u00b7 900020');
 eq('a report with no account number still has somewhere to go', mt5BrokerId(''), 'mt5');
 
 /*
@@ -53,13 +53,13 @@ eq('a report with no account number still has somewhere to go', mt5BrokerId(''),
  * desk: three logins, all trading gold, none of them each other's.
  */
 const two = [
-  fillsFromMt5Report({ account: '100030', positions: [{ id: '1', symbol: 'GOLDG27.r', side: 'buy', volume: 1,
+  fillsFromMt5Report({ account: '900010', positions: [{ id: '1', symbol: 'GOLDG27.r', side: 'buy', volume: 1,
     openedAt: '2026.12.16 09:00:00', openPrice: 3600, closedAt: '2026.12.16 10:00:00', closePrice: 3610, commission: 0, swap: 0, profit: 0 }] }),
-  fillsFromMt5Report({ account: '100156', positions: [{ id: '1', symbol: 'GOLDG27.r', side: 'sell', volume: 1,
+  fillsFromMt5Report({ account: '900020', positions: [{ id: '1', symbol: 'GOLDG27.r', side: 'sell', volume: 1,
     openedAt: '2026.12.16 09:00:00', openPrice: 3600, closedAt: '2026.12.16 10:00:00', closePrice: 3610, commission: 0, swap: 0, profit: 0 }] }),
 ].flat();
 eq('the same ticket on two logins is two accounts',
-   [...new Set(two.map((f) => f.broker))], ['mt5:100030', 'mt5:100156']);
+   [...new Set(two.map((f) => f.broker))], ['mt5:900010', 'mt5:900020']);
 eq('and two different fills, so neither nets the other away',
    new Set(two.map((f) => f.ref)).size, two.length);
 

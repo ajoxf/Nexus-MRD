@@ -337,9 +337,9 @@ export const fromStoredMt5 = (row) => ({
  * the screen and a close can be matched against an opening price from an account that never
  * held it — which gives every closed trade a wrong P&L while the total still looks right.
  *
- * Three logins went in under one id before this existed. Their realised figures were
- * -$129.90, -$204.70 and -$1,399.00; the screen showed one number and no way to tell that
- * one account had lost ten times what another had.
+ * This is not hypothetical: three logins went in under one id before this existed, and the
+ * screen showed a single figure for all of them, with no way to tell that one account had
+ * lost an order of magnitude more than another.
  *
  * Spreads still pair ACROSS logins — that is what `:A` and `:B` are for, and spreadsAcross()
  * pools every uploaded report. Pairing spanning accounts and accounting keeping them apart
