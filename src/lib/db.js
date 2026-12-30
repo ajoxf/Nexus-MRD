@@ -172,6 +172,23 @@ const remote = {
    * from the cells on every visit, so a better reader later applies to reports already
    * uploaded. NO_TABLE where the migration has not been applied, as the statements do.
    */
+  /*
+   * The login id this account signs in with, read by the account itself.
+   *
+   * Row level security allows exactly one row here — your own. There is no policy for
+   * reading anybody else's, because ids are sequential and one readable row belonging to
+   * another account is a list of every account that exists.
+   *
+   * Null where the desk has not issued one, which is every account until it has.
+   */
+  async loadMyLogin() {
+    const { data, error } = await supabase
+      .from("client_logins")
+      .select("login_id, status, must_change_password, last_sign_in_at")
+      .maybeSingle();
+    if (error) { if (noTable(error).code === "NO_TABLE") return null; throw error; }
+    return data || null;
+  },
   async loadMt5Reports() {
     const { data, error } = await supabase.from("mt5_reports")
       .select("checksum, file_name, account, broker, currency, leverage, period_from, period_to, balance, credit, equity, sheet")
@@ -220,7 +237,103 @@ export const auth = isRemote
         const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
         if (error) throw error;
       },
+      /*
+       * Sign in with the six-digit id the desk issued.
+       *
+       * The resolution from id to account happens on the server, because the account's email
+       * is the client's real one — used for their receipts and handed to Stripe — and a
+       * public lookup from "100001" to an address is a list of every client's email for
+       * anybody who counts upwards. What comes back is a session and nothing else.
+       *
+       * The email door above is untouched and still works. Both are open while the desk
+       * moves people across, so nobody is locked out of a live book mid-transition.
+       */
+      async signInWithId(loginId, password) {
+        const r = await fetch("/api/signin", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ loginId, password }),
+        });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok || !body?.session) {
+          const e = new Error(body?.error || "That did not work.");
+          e.code = r.status === 429 ? "LOCKED" : "REFUSED";
+          throw e;
+        }
+        const { error } = await supabase.auth.setSession(body.session);
+        if (error) throw error;
+        return { mustChangePassword: Boolean(body.mustChangePassword) };
+      },
       async signOut() { await supabase.auth.signOut(); },
+
+      /*
+       * The second factor, through Supabase's own MFA.
+       *
+       * Not built here: an authenticator secret, its QR code, the thirty-second window and
+       * the clock skew either side of it are all things Supabase already does correctly, and
+       * all things that are quietly wrong in a hand-rolled version until the day somebody's
+       * phone is a minute fast.
+       *
+       * What IS ours is recovery codes, which Supabase does not do — see /api/recovery-codes.
+       */
+      mfa: {
+        /** What the current session has actually proved. "aal2" means the code was entered. */
+        async level() {
+          const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+          return { current: data?.currentLevel ?? null, next: data?.nextLevel ?? null };
+        },
+        async factors() {
+          const { data, error } = await supabase.auth.mfa.listFactors();
+          if (error) throw error;
+          // Only verified ones count. An enrolment somebody abandoned halfway is not a
+          // second factor, and treating it as one locks them out of their own account.
+          return (data?.totp ?? []).filter((f) => f.status === "verified");
+        },
+        async enrol() {
+          const { data, error } = await supabase.auth.mfa.enroll({ factorType: "totp" });
+          if (error) throw error;
+          return { id: data.id, qr: data.totp?.qr_code, secret: data.totp?.secret, uri: data.totp?.uri };
+        },
+        /** Finishes an enrolment, or clears a sign-in challenge. The same two calls either way. */
+        async verify(factorId, code) {
+          const { data: ch, error: chError } = await supabase.auth.mfa.challenge({ factorId });
+          if (chError) throw chError;
+          const { error } = await supabase.auth.mfa.verify({ factorId, challengeId: ch.id, code: String(code).replace(/\s/g, "") });
+          if (error) throw error;
+        },
+        /*
+         * Abandoning a half-finished enrolment.
+         *
+         * An unverified factor left behind makes listFactors report one that cannot be used,
+         * and the next enrolment attempt trips over it. Tidying up is part of cancelling.
+         */
+        async cancelEnrolment(factorId) {
+          try { await supabase.auth.mfa.unenroll({ factorId }); } catch { /* nothing to tidy */ }
+        },
+      },
+      /*
+       * Change your own password.
+       *
+       * Supabase checks the session, so this can only ever change the password of whoever is
+       * signed in — there is no user id to pass and therefore none to tamper with. The
+       * must-change flag is cleared by the server after this succeeds, not here: a browser
+       * that could clear it could skip the change.
+       */
+      async changePassword(password) {
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error) throw error;
+        const r = await fetch("/api/password-changed", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(await (async () => { const t = await this.accessToken(); return t ? { Authorization: `Bearer ${t}` } : {}; })()),
+          },
+        });
+        if (!r.ok) {
+          const body = await r.json().catch(() => ({}));
+          throw new Error(body.error || "Your password was changed but the account was not updated. Sign in again.");
+        }
+      },
       /*
        * Sign up, carrying the details they gave with them.
        *
@@ -417,6 +530,8 @@ const local = {
    * failure: it is reported as what it is, so the trader is told their browser is full
    * rather than told their report is broken.
    */
+  // Browser-storage mode has one account and nobody to issue it a number.
+  async loadMyLogin() { return null; },
   async loadMt5Reports() { await demoReady; try { return JSON.parse(localStorage.getItem(LS_MT5) || "[]"); } catch { return []; } },
   async saveMt5Reports(rows) {
     const cur = await this.loadMt5Reports();

@@ -33,6 +33,7 @@ import { spreadsAcross, summarise as mt5Summarise, legMargin, spreadMargin, peak
 import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf, fillsFromMt5Report, statedProfit, mt5BrokerId, mt5BrokerName } from "./lib/mt5Report.js";
 import { summaryRows, monthsIn } from "./lib/cumulative.js";
 import { accountSources, needsAccountNumbers, kindMeta, KINDS } from "./lib/accountKinds.js";
+import { looksLikeLoginId, normaliseLoginId, lockState } from "./lib/logins.js";
 
 // ---------- defaults ----------
 const ORIENT_PRODUCTS = {
@@ -681,6 +682,7 @@ const ADMIN_TABS = [
   { path: "/admin", label: "Overview" },
   { path: "/admin/customers", label: "Customers" },
   { path: "/admin/usage", label: "Usage" },
+  { path: "/admin/logins", label: "Logins" },
   { path: "/admin/codes", label: "Codes" },
   { path: "/admin/payments", label: "Payments" },
   { path: "/admin/affiliates", label: "Affiliates" },
@@ -808,6 +810,7 @@ function AdminPage({ user, path }) {
         <>
       {tab.path === "/admin" && <AdminOverview rows={rows} onRefresh={load} />}
       {tab.path === "/admin/customers" && <AdminCustomers rows={rows} busy={busy} onSet={setSub} onSaved={load} onRefresh={load} />}
+      {tab.path === "/admin/logins" && <AdminLogins rows={rows} onRefresh={load} />}
       {tab.path === "/admin/usage" && <AdminUsage rows={rows} />}
       {tab.path === "/admin/codes" && <AdminCodes />}
       {tab.path === "/admin/payments" && <AdminPayments />}
@@ -995,6 +998,159 @@ function AdminCustomers({ rows, busy, onSet, onSaved, onRefresh }) {
  * redeemable, and how much it buys — and conflating them is how somebody ends up with a
  * code that expired before they opened the email.
  */
+/*
+ * Issuing and repairing client logins.
+ *
+ * Its own tab rather than more columns on Customers: issuing a credential is a different
+ * job from changing somebody's subscription, done at a different moment, and a screen where
+ * both live is one where the wrong button is one row away from the right one.
+ *
+ * Everything here is an action a person takes on behalf of somebody who cannot do it
+ * themselves. The server checks the admins table on every one of them; this screen is a
+ * convenience, never the lock.
+ */
+function AdminLogins({ rows, onRefresh }) {
+  const [busy, setBusy] = useState(null);
+  const [err, setErr] = useState(null);
+  /*
+   * The one-time password, held in this component and nowhere else.
+   *
+   * Not in the row, not in a toast that reappears, not written back to the server. It is on
+   * screen until the admin dismisses it or leaves, and then it is gone — if they lose it
+   * before passing it on, the answer is to issue another, not to look it up.
+   */
+  const [issued, setIssued] = useState(null);
+
+  const act = async (row, action, confirmText) => {
+    if (confirmText && !window.confirm(confirmText)) return;
+    setBusy(`${row.id}|${action}`); setErr(null);
+    try {
+      const r = await fetch("/api/admin/client-login", {
+        method: "POST",
+        headers: await authHeader(),
+        body: JSON.stringify({ action, userId: row.id }),
+      });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || "That did not work.");
+      if (body.tempPassword) setIssued({ email: row.email, loginId: body.loginId, tempPassword: body.tempPassword });
+      await onRefresh?.();
+    } catch (e) { setErr(e.message); } finally { setBusy(null); }
+  };
+
+  const lockedUntil = (login) => {
+    if (!login) return null;
+    const s = lockState({ failures: login.failures, lastFailureAt: login.last_failure_at });
+    return s.locked ? s.until : null;
+  };
+  const day = (v) => (v ? new Date(v).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "2-digit" }) : "—");
+
+  if (rows === null) return <div className="empty">Loading…</div>;
+
+  return (
+    <>
+      {issued && (
+        <section className="panel">
+          <div className="ph">
+            <h2>Hand these over<span className="dim">shown once</span></h2>
+            <div className="actions"><button className="btn ghost" onClick={() => setIssued(null)}>Done</button></div>
+          </div>
+          <div className="pb">
+            <p style={{ marginTop: 0 }}>
+              Login ID <b className="num" style={{ fontSize: 20 }}>{issued.loginId}</b>
+              {" · "}temporary password <b className="num" style={{ fontSize: 20 }}>{issued.tempPassword}</b>
+            </p>
+            <p className="faint" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+              For {issued.email}. <b>This password is not stored anywhere</b> — it exists on this screen and
+              nowhere else, so copy it before you close this. They will be made to choose their own the
+              first time they sign in, and if it is lost before then, issue another.
+            </p>
+          </div>
+        </section>
+      )}
+
+      <section className="panel">
+        <div className="ph">
+          <h2>Client logins<span className="dim">{rows.filter((r) => r.login).length} of {rows.length} issued</span></h2>
+        </div>
+        {err && <div className="pb" style={{ paddingBottom: 0 }}><div className="signin-err">{err}</div></div>}
+        <div className="tw">
+          <table>
+            <thead><tr>
+              <th className="txt">Account</th><th className="txt">Login ID</th><th className="txt">State</th>
+              <th className="txt">Last used</th><th className="txt"></th>
+            </tr></thead>
+            <tbody>
+              {rows.map((row) => {
+                const login = row.login;
+                const locked = lockedUntil(login);
+                const working = busy?.startsWith(`${row.id}|`);
+                return (
+                  <tr key={row.id}>
+                    <td className="txt">{row.crm?.full_name || row.email}
+                      {row.crm?.full_name && <div className="faint">{row.email}</div>}</td>
+                    <td className="txt">
+                      {login ? <b className="num">{login.login_id}</b> : <span className="faint">none yet</span>}
+                    </td>
+                    <td className="txt">
+                      {!login ? <span className="faint">—</span>
+                        : locked ? <span className="pill bad" title={`Until ${new Date(locked).toLocaleTimeString()}`}>locked</span>
+                        : login.status !== "active" ? <span className="pill bad">suspended</span>
+                        : login.must_change_password ? <span className="pill warn">must change password</span>
+                        : <span className="pill ok">active</span>}
+                    </td>
+                    <td className="txt dim">{login ? day(login.last_sign_in_at) : "—"}</td>
+                    <td className="txt">
+                      <div className="admin-set">
+                        {!login ? (
+                          <button className="btn" disabled={working}
+                            onClick={() => act(row, "issue", `Issue a login ID for ${row.email}?\n\nThis sets a temporary password, so their current one stops working.`)}>
+                            {working ? "…" : "Issue a login"}
+                          </button>
+                        ) : (
+                          <>
+                            <button className="btn ghost" disabled={working}
+                              onClick={() => act(row, "reset-password", `Reset the password for ${row.email}?\n\nTheir current password stops working immediately.`)}>
+                              Reset password
+                            </button>
+                            {locked && <button className="btn ghost" disabled={working}
+                              onClick={() => act(row, "clear-lockout")}>Clear lockout</button>}
+                            <button className="btn ghost" disabled={working}
+                              onClick={() => act(row, "clear-2fa", `Remove the authenticator for ${row.email}?\n\nOnly do this if you are certain who you are speaking to. It also deletes their recovery codes, and they will set up a new authenticator next time they sign in.\n\nIf they still have a recovery code, they do not need this — they can do it themselves.`)}>
+                              Clear 2FA
+                            </button>
+                            {login.status === "active"
+                              ? <button className="btn ghost" disabled={working}
+                                  onClick={() => act(row, "suspend", `Suspend the login for ${row.email}?\n\nTheir data is untouched and they can still sign in with their email address.`)}>Suspend</button>
+                              : <button className="btn ghost" disabled={working}
+                                  onClick={() => act(row, "resume")}>Resume</button>}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div className="pb" style={{ paddingTop: 9 }}>
+          <p className="faint" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+            Issuing a login <b>sets a temporary password</b>, so whatever the client is using now stops
+            working — tell them before you press it, not after.
+            {" "}Suspending stops the login and nothing else: their data is untouched and, while the email
+            door is still open, they can still sign in that way.
+            {" "}A lockout clears itself after fifteen minutes; the button is for a client on the phone who
+            cannot wait.
+            {" "}<b>Clear 2FA is the one to be careful with.</b> A client who still has a recovery code does
+            not need you — they can remove the authenticator themselves. Somebody asking you to do it has
+            lost both, or is not who they say they are.
+          </p>
+        </div>
+      </section>
+    </>
+  );
+}
+
 function AdminCodes() {
   const [codes, setCodes] = useState(null);
   const [open, setOpen] = useState(false);
@@ -1733,6 +1889,7 @@ function AdminNotes({ row, onSaved, onClose }) {
 function Gate({ user }) {
   const [sub, setSub] = useState(undefined);
   const [err, setErr] = useState(null);
+  const [login, setLogin] = useState(undefined);   // undefined while loading, null if none
 
   const reload = useCallback(() => {
     setErr(null);
@@ -1740,7 +1897,65 @@ function Gate({ user }) {
   }, []);
   useEffect(reload, [reload]);
 
+  const [mfa, setMfa] = useState(undefined);       // undefined while loading
+
+  const reloadLogin = useCallback(() => {
+    db.loadMyLogin?.().then((r) => setLogin(r ?? null)).catch(() => setLogin(null));
+  }, []);
+  useEffect(() => { reloadLogin(); }, [reloadLogin]);
+
+  const reloadMfa = useCallback(() => {
+    if (!auth.mfa) { setMfa({ factors: [], level: { current: null, next: null } }); return; }
+    Promise.all([auth.mfa.factors(), auth.mfa.level()])
+      .then(([factors, level]) => setMfa({ factors, level }))
+      // A failed MFA lookup must not become a lock-out. If we cannot tell, we let them
+      // through to the same desk they would have reached a minute ago, rather than refusing
+      // somebody their own book over a network blip.
+      .catch(() => setMfa({ factors: [], level: { current: null, next: null } }));
+  }, []);
+  useEffect(() => { reloadMfa(); }, [reloadMfa]);
+
   if (sub === undefined && !err) return <div className="auth dim">Checking your subscription…</div>;
+  if (login === undefined && !err) return <div className="auth dim">Checking your account…</div>;
+
+  /*
+   * BEFORE THE DESK, NOT BESIDE IT.
+   *
+   * The first password was typed by an admin, so two people know it and only one of them
+   * chose it. Until it is replaced the account holds a credential that is, in the plainest
+   * sense, shared — so this stands in front of the book rather than being a prompt the
+   * client can dismiss and forget.
+   *
+   * Checked here and not only at sign-in: a client who closes the tab halfway and comes
+   * back on a live session would otherwise walk straight past it.
+   */
+  if (login?.must_change_password) return <MustChangePassword onDone={async () => reloadLogin()} />;
+
+  if (mfa === undefined && !err) return <div className="auth dim">Checking your account…</div>;
+
+  /*
+   * THE CODE, BEFORE THE BOOK.
+   *
+   * `next` above `current` is Supabase saying: this account has a verified second factor and
+   * this session has not used it yet. Nothing else is a reliable signal — a session can be
+   * resumed from storage days later, long past the sign-in that created it.
+   */
+  if (mfa?.level?.next === "aal2" && mfa.level.current === "aal1" && mfa.factors.length) {
+    return <TotpChallenge factor={mfa.factors[0]} onDone={async () => { reloadMfa(); }} />;
+  }
+
+  /*
+   * Enrolment is required of accounts the desk has issued a login to, and offered to the
+   * rest.
+   *
+   * Not everybody at once, deliberately. Forcing it on every account the moment this ships
+   * includes whoever is holding the admin screens — and an admin who cannot get in has no
+   * second route, because the thing that fixes a locked-out client IS the admin screen.
+   * Clients first, then tighten this line once the desk itself is enrolled.
+   */
+  if (login && mfa && mfa.factors.length === 0) {
+    return <EnrolTotp onDone={async () => { reloadMfa(); }} />;
+  }
 
   /*
    * A failed lookup is not a refusal.
@@ -1958,6 +2173,16 @@ function SignIn() {
     try {
       if (mode === "forgot") { await auth.sendReset(email); setSent(true); }
       else if (mode === "up") { await auth.signUp(email, password, { firstName, lastName, whatsapp }); setSent("up"); }
+      /*
+       * BOTH DOORS, open at once.
+       *
+       * Clients are being moved from an email address to a six-digit id the desk issues, and
+       * a transition where only the new door works is one where somebody is locked out of a
+       * live book because their id was typed wrongly into a spreadsheet. So the box takes
+       * either, told apart by shape — six digits is an id, anything with an @ is an address —
+       * and the email path below is exactly the one that has always run.
+       */
+      else if (looksLikeLoginId(email)) await auth.signInWithId(normaliseLoginId(email), password);
       else await auth.signIn(email, password);
     } catch (e2) {
       /*
@@ -2011,9 +2236,19 @@ function SignIn() {
         </>
       )}
 
-      <F label="Email">
-        <input className="in" type="email" autoComplete="username" required autoFocus
-          placeholder="you@firm.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+      {/*
+        * `type="text"`, not `type="email"`.
+        *
+        * A six-digit login id is not a valid email address, and the browser's own validation
+        * refuses to submit the form — with a tooltip about an @ sign, on a field that now
+        * legitimately takes a number. The shape is checked in submit() where the two doors
+        * are told apart; the input must not second-guess it.
+        */}
+      <F label={mode === "in" ? "Login ID or email" : "Email"}>
+        <input className="in" type={mode === "in" ? "text" : "email"} autoComplete="username" required autoFocus
+          inputMode={mode === "in" ? "text" : "email"}
+          placeholder={mode === "in" ? "100001 or you@firm.com" : "you@firm.com"}
+          value={email} onChange={(e) => setEmail(e.target.value)} />
       </F>
       {mode === "up" && (
         <>
@@ -3349,6 +3584,298 @@ function AccountSourcesPanel({ settings, setSettings, stmtRows, mt5Reports, okxR
         </p>
       </div>
     </section>
+  );
+}
+
+/*
+ * Setting up the authenticator, and the ten codes that come with it.
+ *
+ * Shown once, in one sitting: scan, prove it works, then write the codes down. Splitting it
+ * — enrol now, codes later — is how somebody ends up enrolled with no way back, and they
+ * find out the day they drop their phone.
+ */
+function EnrolTotp({ onDone }) {
+  const [step, setStep] = useState("start");   // start | verify | codes
+  const [factor, setFactor] = useState(null);
+  const [code, setCode] = useState("");
+  const [codes, setCodes] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  const begin = async () => {
+    setBusy(true); setErr(null);
+    try { setFactor(await auth.mfa.enrol()); setStep("verify"); }
+    catch (e) { setErr(e.message || "Could not start that."); }
+    finally { setBusy(false); }
+  };
+
+  const confirm = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr(null);
+    try {
+      await auth.mfa.verify(factor.id, code);
+      /*
+       * The codes are fetched AFTER the factor is proved, never before.
+       *
+       * Handing somebody ten recovery codes for an enrolment that then fails leaves them
+       * holding codes for a second factor they do not have.
+       */
+      const r = await fetch("/api/recovery-codes", { method: "POST", headers: await authHeader() });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || "Set up, but your recovery codes could not be made.");
+      setCodes(body.codes);
+      setStep("codes");
+    } catch (e2) {
+      setErr(e2.message?.includes("Invalid") ? "That code was not right. Try the next one it shows." : (e2.message || "That did not work."));
+    } finally { setBusy(false); }
+  };
+
+  const cancel = async () => { if (factor) await auth.mfa.cancelEnrolment(factor.id); onDone?.(); };
+
+  return (
+    <SignInPage>
+      <div className="signin-card">
+        {step === "start" && (<>
+          <h2>Set up your authenticator</h2>
+          <p className="lede">
+            One more step before your book. From now on you will need your password and a six-digit
+            code from your phone — so a stolen password on its own is worth nothing.
+          </p>
+          {err && <div className="signin-err">{err}</div>}
+          <p className="faint" style={{ fontSize: 12, lineHeight: 1.6 }}>
+            You will need an authenticator app. Google Authenticator, Authy, 1Password and the
+            password manager built into your phone all work.
+          </p>
+          <button className="btn full" onClick={begin} disabled={busy}>{busy ? "Starting…" : "Start"}</button>
+        </>)}
+
+        {step === "verify" && (<>
+          <h2>Scan this</h2>
+          {err && <div className="signin-err">{err}</div>}
+          {factor?.qr && (
+            <div style={{ display: "grid", placeItems: "center", margin: "6px 0 10px" }}>
+              {/* Supabase returns the QR as an SVG data URI. */}
+              <img src={factor.qr} alt="Scan this with your authenticator app" width={196} height={196}
+                style={{ background: "#fff", borderRadius: 6, border: "1px solid var(--line)" }} />
+            </div>
+          )}
+          <p className="faint" style={{ fontSize: 11.5, margin: "0 0 10px", wordBreak: "break-all" }}>
+            {/* The typed-in fallback, for a desktop authenticator with no camera. */}
+            Can't scan? Type this key instead: <b className="num">{factor?.secret}</b>
+          </p>
+          <form onSubmit={confirm}>
+            <F label="The six-digit code it shows" hint="It changes every thirty seconds">
+              <input className="in num" inputMode="numeric" autoComplete="one-time-code" required autoFocus
+                maxLength={6} placeholder="000000" value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
+            </F>
+            <button className="btn full" type="submit" disabled={busy || code.length !== 6}>
+              {busy ? "Checking…" : "Confirm"}
+            </button>
+          </form>
+          <button type="button" className="linklike" onClick={cancel}>Cancel</button>
+        </>)}
+
+        {step === "codes" && (<>
+          <h2>Write these down</h2>
+          <p className="lede">
+            Ten one-time codes. If you lose your phone, one of these gets you back in — and without
+            one, getting back in means a phone call and somebody taking your word for who you are.
+          </p>
+          <div className="num" style={{
+            display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 14px",
+            background: "var(--panel2)", border: "1px solid var(--line)", borderRadius: 6,
+            padding: "10px 12px", margin: "0 0 10px", fontSize: 13.5, letterSpacing: ".3px",
+          }}>
+            {(codes ?? []).map((c) => <span key={c}>{c}</span>)}
+          </div>
+          <button className="btn ghost full" onClick={() => {
+            navigator.clipboard?.writeText((codes ?? []).join("\n")).then(() => setCopied(true), () => setCopied(false));
+          }}>{copied ? "Copied" : "Copy them"}</button>
+          <p className="faint" style={{ fontSize: 11.5, lineHeight: 1.6, margin: "10px 0" }}>
+            <b>This is the only time they are shown.</b> Nobody can read them back to you — only a hash
+            is kept — so if they are lost, the answer is ten new ones, not a lookup.
+          </p>
+          <button className="btn full" onClick={() => onDone?.()}>I have saved them</button>
+        </>)}
+      </div>
+    </SignInPage>
+  );
+}
+
+/*
+ * The code, asked for at the start of a session.
+ *
+ * Password proves what they know; this proves what they hold. The whole point is that
+ * somebody who has taken the first still cannot get in.
+ */
+function TotpChallenge({ factor, onDone }) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const [lost, setLost] = useState(false);
+  const [recovery, setRecovery] = useState("");
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr(null);
+    try { await auth.mfa.verify(factor.id, code); await onDone?.(); }
+    catch (e2) {
+      setErr(e2.message?.includes("Invalid") ? "That code was not right. Wait for the next one and try again." : (e2.message || "That did not work."));
+      setBusy(false);
+    }
+  };
+
+  const useRecovery = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr(null);
+    try {
+      const r = await fetch("/api/recovery-use", {
+        method: "POST", headers: await authHeader(), body: JSON.stringify({ code: recovery }),
+      });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || "That code is not usable.");
+      // The factor is gone, so the next thing they see is enrolling the phone in their hand.
+      await onDone?.();
+    } catch (e2) { setErr(e2.message); setBusy(false); }
+  };
+
+  return (
+    <SignInPage>
+      <div className="signin-card">
+        <h2>{lost ? "Use a recovery code" : "Your six-digit code"}</h2>
+        <p className="lede">
+          {lost
+            ? "One of the ten you saved when you set this up. It will remove the authenticator so you can set up the phone you have now."
+            : "From your authenticator app. Your password alone is not enough to reach your book."}
+        </p>
+        {err && <div className="signin-err">{err}</div>}
+        {lost ? (
+          <form onSubmit={useRecovery}>
+            <F label="Recovery code">
+              <input className="in num" required autoFocus placeholder="ABCDE-FGHJK"
+                value={recovery} onChange={(e) => setRecovery(e.target.value.toUpperCase())} />
+            </F>
+            <button className="btn full" type="submit" disabled={busy || recovery.trim().length < 8}>
+              {busy ? "Checking…" : "Use it"}
+            </button>
+            <button type="button" className="linklike" onClick={() => { setLost(false); setErr(null); }}>
+              I have my authenticator after all
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={submit}>
+            <F label="Code" hint="It changes every thirty seconds">
+              <input className="in num" inputMode="numeric" autoComplete="one-time-code" required autoFocus
+                maxLength={6} placeholder="000000" value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
+            </F>
+            <button className="btn full" type="submit" disabled={busy || code.length !== 6}>
+              {busy ? "Checking…" : "Sign in"}
+            </button>
+            <button type="button" className="linklike" onClick={() => { setLost(true); setErr(null); }}>
+              I have lost my authenticator
+            </button>
+          </form>
+        )}
+        <button type="button" className="linklike" onClick={() => auth.signOut()}>Sign out</button>
+      </div>
+    </SignInPage>
+  );
+}
+
+/*
+ * The number a client signs in with, shown to the client.
+ *
+ * They will be asked for it on the phone, they will be asked for it in an email, and the one
+ * place they cannot look it up is the screen they are already signed in to — unless it is
+ * here. The desk issued it; the client should not have to ring up to be told it again.
+ */
+function MyLoginPanel() {
+  const [login, setLogin] = useState(undefined);   // undefined while loading, null if none
+  useEffect(() => {
+    let live = true;
+    db.loadMyLogin?.().then((r) => { if (live) setLogin(r); }).catch(() => { if (live) setLogin(null); });
+    return () => { live = false; };
+  }, []);
+
+  if (login === undefined || login === null) return null;
+
+  const when = login.last_sign_in_at
+    ? new Date(login.last_sign_in_at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    : null;
+
+  return (
+    <div className="pb">
+      <p style={{ margin: "0 0 4px" }}>
+        Your login ID is <b className="num" style={{ fontSize: 18, letterSpacing: ".5px" }}>{login.login_id}</b>
+        {login.status !== "active" && <span className="pill bad" style={{ marginLeft: 8 }}>suspended</span>}
+      </p>
+      <p className="faint" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+        Sign in with this and your password. It is the number to quote when you get in touch.
+        {when && <> Last used {when}.</>}
+        {/*
+          * Said plainly, because a client who has been told "we are moving to login IDs"
+          * will otherwise assume their email has stopped working and not try it.
+          */}
+        <br />Your email address still signs you in as well, for now.
+      </p>
+    </div>
+  );
+}
+
+/*
+ * The password an admin issued, changed before anything else happens.
+ *
+ * The desk types the first password, which means the desk knows it. Until it is replaced,
+ * the account has a credential that two people hold and only one of them chose — so this
+ * stands between the client and their book rather than beside it.
+ */
+function MustChangePassword({ onDone }) {
+  const [pw, setPw] = useState("");
+  const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+
+  const tooShort = pw.length > 0 && pw.length < 10;
+  const mismatch = again.length > 0 && pw !== again;
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (pw.length < 10 || pw !== again) return;
+    setBusy(true); setErr(null);
+    try {
+      await auth.changePassword(pw);
+      await onDone?.();
+    } catch (e2) { setErr(e2.message || "That did not work."); setBusy(false); }
+  };
+
+  return (
+    <SignInPage>
+      <form className="signin-card" onSubmit={submit}>
+        <h2>Choose your password</h2>
+        <p className="lede">
+          The password you were given was set by the desk, so somebody else knows it. Pick your own
+          and nobody else will.
+        </p>
+        {err && <div className="signin-err">{err}</div>}
+        <F label="New password" hint="At least 10 characters">
+          <input className="in" type="password" autoComplete="new-password" required autoFocus
+            value={pw} onChange={(e) => setPw(e.target.value)} />
+        </F>
+        {tooShort && <p className="faint" style={{ margin: "-4px 0 8px", fontSize: 11.5 }}>A few more characters.</p>}
+        <F label="And again">
+          <input className="in" type="password" autoComplete="new-password" required
+            value={again} onChange={(e) => setAgain(e.target.value)} />
+        </F>
+        {mismatch && <p className="warn" style={{ margin: "-4px 0 8px", fontSize: 11.5 }}>Those two do not match.</p>}
+        <button className="btn full" type="submit" disabled={busy || pw.length < 10 || pw !== again}>
+          {busy ? "Saving…" : "Save it and carry on"}
+        </button>
+        <button type="button" className="linklike" onClick={() => auth.signOut()}>Sign out instead</button>
+      </form>
+    </SignInPage>
   );
 }
 
@@ -5549,6 +6076,7 @@ function SettingsTab({ settings, setSettings, pf, fills, reloadFills, stmtRows, 
           { id: "limits", title: "Your limits", node: <LimitsPanel settings={settings} setSettings={setSettings} pf={pf} addBroker={addBroker} /> },
           /* Before "Delete or reset data", deliberately: the thing you want in reach the
              moment before you destroy something is the thing that gets it back. */
+          ...(isRemote ? [{ id: "mylogin", title: "Your login", node: <MyLoginPanel /> }] : []),
           { id: "backup", title: "Backup", node: <BackupPanel settings={settings} setSettings={setSettings} fills={fills} stmtRows={stmtRows} reloadFills={reloadFills} reloadStatements={reloadStatements} /> },
           { id: "reset", title: "Delete or reset data", node: <ResetPanel settings={settings} setSettings={setSettings} fills={fills} reloadFills={reloadFills} /> },
           /* Only where there is an account to close. In browser-storage mode there is no
