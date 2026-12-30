@@ -82,6 +82,8 @@ function lastTradingDay(code, y, m) {
 
 // ---------- the generator ----------
 export function buildDemo(today = new Date()) {
+  const r2 = (v) => +(+v).toFixed(2);
+  const at0 = (d) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 5)).toISOString();
   const rand = rng(4418);
   const gauss = () => { let s = 0; for (let i = 0; i < 6; i++) s += rand(); return (s - 3) / Math.SQRT1_2 / 1.41; };
 
@@ -337,5 +339,38 @@ export function buildDemo(today = new Date()) {
     scenario: { target: "min", defV: 5, defUnit: "%", moves: {}, openOnly: true },
     spreads: [], prefs: { hideFigures: false }, cash: [], statement: {}, history: [],
   };
-  return { statements: statements.reverse(), fills, settings, products: P, asOf: iso(days[days.length - 1]) };
+  /*
+   * OKX margin readings for the demo book.
+   *
+   * Invented, like every other figure in the demo — but shaped the way the real ones are,
+   * so the panel shows what it will show: a run of daily readings, one day carrying two
+   * (its close AND a worse midday one, which is the case the panel exists to keep), and an
+   * older row where OKX stated no margin at all, so "not stated" is visible rather than
+   * theoretical.
+   */
+  const okxSnapshots = (() => {
+    const out = [];
+    const last = days[days.length - 1];
+    for (let i = 0; i < 24; i++) {
+      const dt = new Date(last.getTime() - i * 86400000);
+      const at = (h, m) => new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate(), h, m)).toISOString();
+      // A dip in the middle of the run, so the series has something to report as its worst.
+      const stress = i >= 8 && i <= 11;
+      const adj = r2(86000 + Math.sin(i / 3) * 2400 - (stress ? 6000 : 0));
+      const im = r2(stress ? adj * (0.58 + (i % 3) * 0.04) : adj * (0.26 + (i % 5) * 0.012));
+      const mk = (h, m, eq, imr) => ({
+        taken_at: at(h, m), u_time: at(h, m), total_eq: r2(eq * 1.012), adj_eq: r2(eq),
+        imr: r2(imr), mmr: r2(imr / 2), mgn_ratio: r2(eq / (imr / 2)), ord_froz: 0, source: "api",
+      });
+      out.push(mk(0, 5, adj, im));
+      // One day with a second, worse reading: a once-a-day snapshot would never have seen it.
+      if (i === 9) out.push(mk(12, 30, r2(adj * 0.97), r2(im * 1.28)));
+    }
+    // The oldest reading predates the key: equity known from the monthly statement, no margin.
+    out.push({ taken_at: at0(days[0]), u_time: null, total_eq: 80117.65, adj_eq: 80117.65,
+      imr: null, mmr: null, mgn_ratio: null, ord_froz: null, source: "manual" });
+    return out;
+  })();
+
+  return { statements: statements.reverse(), fills, settings, products: P, okxSnapshots, asOf: iso(days[days.length - 1]) };
 }

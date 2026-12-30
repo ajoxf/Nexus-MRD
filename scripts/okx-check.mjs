@@ -1,4 +1,4 @@
-import { num, prehash, balancePath, okxTimestamp, okxTime, readBalance, unutilizedMargin, tneOverIm, toSnapshotRow, okxMessage, OkxError, OKX_DEFAULT_HOST, BALANCE_PATH } from '../src/lib/okx.js';
+import { num, dailySeries, summarise, fromSnapshotRow, sourceOf, prehash, balancePath, okxTimestamp, okxTime, readBalance, unutilizedMargin, tneOverIm, toSnapshotRow, okxMessage, OkxError, OKX_DEFAULT_HOST, BALANCE_PATH } from '../src/lib/okx.js';
 let fail = 0;
 const eq = (name, got, want) => {
   const ok = JSON.stringify(got) === JSON.stringify(want);
@@ -129,6 +129,68 @@ eq('…nor when OKX said nothing', tneOverIm({ adjEq: 1000, imr: null }), null);
   eq('u_time identifies the STATE, so a retry writes nothing new', row.u_time, new Date(1798675500000).toISOString());
   eq('what OKX actually said is kept', typeof row.raw, 'object');
 }
+
+/* ---------------------------------------------------------------------------
+ * Reading the stored snapshots back
+ * ------------------------------------------------------------------------- */
+const row = (taken, adj, im, over = {}) => ({
+  taken_at: taken, u_time: taken, total_eq: adj, adj_eq: adj, imr: im,
+  mmr: im === null ? null : im / 2, mgn_ratio: null, ord_froz: 0, source: 'api', ...over,
+});
+
+eq('a database row reads back into the same shape',
+  fromSnapshotRow(row('2026-12-30T00:05:00.000Z', 86204.11, 22310)).adjEq, 86204.11);
+eq('…and a null column stays null, not zero', fromSnapshotRow(row('2026-12-30T00:05:00.000Z', null, null)).adjEq, null);
+
+{
+  /*
+   * Three readings on one day: it opened comfortable, went through a bad patch at midday,
+   * and recovered by the close. A once-a-day cron would only ever see the last one.
+   */
+  const rows = [
+    row('2026-12-29T00:05:00.000Z', 100000, 20000),   // 80%
+    row('2026-12-29T12:00:00.000Z', 90000, 54000),    // 40%  <- the day's worst
+    row('2026-12-29T23:50:00.000Z', 98000, 19600),    // 80%
+    row('2026-12-28T00:05:00.000Z', 100000, 50000),   // 50%
+  ];
+  const days = dailySeries(rows);
+  eq('one entry per day, newest first', days.map((x) => x.d), ['2026-12-29', '2026-12-28']);
+  eq('the day keeps its last reading as the close', days[0].close.takenAt, '2026-12-29T23:50:00.000Z');
+  eq('…and its WORST as the low, which the close would have hidden', days[0].low.takenAt, '2026-12-29T12:00:00.000Z');
+  eq('the readings behind a day are counted', days[0].readings, 3);
+
+  // Rows can arrive in any order; the close is the latest by time, not by position.
+  const shuffled = dailySeries([rows[2], rows[0], rows[1]]);
+  eq('order in the list does not decide the close', shuffled[0].close.takenAt, '2026-12-29T23:50:00.000Z');
+}
+{
+  const s = summarise([
+    row('2026-12-30T00:05:00.000Z', 86204.11, 22310),
+    row('2026-12-11T12:00:00.000Z', 79402.80, 46690),
+  ], { now: new Date('2026-12-30T06:05:00.000Z') });
+  eq('the latest reading leads', s.unutilized.pct, 0.741196);
+  eq('the worst is found across every day, not just today', s.lowest, { date: '2026-12-11', pct: 0.411985 });
+  eq('days covered', s.days, 2);
+  /*
+   * A margin figure that stopped updating looks exactly like one that stopped moving, so
+   * the age of the newest reading is reported rather than left to be assumed.
+   */
+  eq('how stale the newest reading is', s.staleHours, 6);
+}
+eq('no snapshots is not an error', summarise([]).days, 0);
+eq('…and has no headline to report', summarise([]).unutilized, null);
+{
+  // A day whose readings carry no margin figure has a close but no low, and must not
+  // contribute a 100% to the worst-of.
+  const s = summarise([row('2026-12-30T00:05:00.000Z', 1000, null)]);
+  eq('a day with no margin figure reports no low', s.lowest, null);
+  eq('…and no headline percentage', s.unutilized, null);
+}
+
+eq('an estimate is labelled as one', sourceOf('estimated').label, 'estimated');
+eq('…and says which way it is wrong', /overstates initial margin/.test(sourceOf('estimated').note), true);
+eq('OKX\'s own figure is labelled API', sourceOf('api').label, 'API');
+eq('an unknown source is not passed off as OKX\'s', sourceOf('something') === sourceOf('api'), false);
 
 console.log(fail ? `\n${fail} FAILED` : '\nall passed');
 process.exit(fail ? 1 : 0);
