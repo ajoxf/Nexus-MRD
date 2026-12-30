@@ -1734,6 +1734,7 @@ function AdminNotes({ row, onSaved, onClose }) {
 function Gate({ user }) {
   const [sub, setSub] = useState(undefined);
   const [err, setErr] = useState(null);
+  const [login, setLogin] = useState(undefined);   // undefined while loading, null if none
 
   const reload = useCallback(() => {
     setErr(null);
@@ -1741,7 +1742,26 @@ function Gate({ user }) {
   }, []);
   useEffect(reload, [reload]);
 
+  const reloadLogin = useCallback(() => {
+    db.loadMyLogin?.().then((r) => setLogin(r ?? null)).catch(() => setLogin(null));
+  }, []);
+  useEffect(() => { reloadLogin(); }, [reloadLogin]);
+
   if (sub === undefined && !err) return <div className="auth dim">Checking your subscription…</div>;
+  if (login === undefined && !err) return <div className="auth dim">Checking your account…</div>;
+
+  /*
+   * BEFORE THE DESK, NOT BESIDE IT.
+   *
+   * The first password was typed by an admin, so two people know it and only one of them
+   * chose it. Until it is replaced the account holds a credential that is, in the plainest
+   * sense, shared — so this stands in front of the book rather than being a prompt the
+   * client can dismiss and forget.
+   *
+   * Checked here and not only at sign-in: a client who closes the tab halfway and comes
+   * back on a live session would otherwise walk straight past it.
+   */
+  if (login?.must_change_password) return <MustChangePassword onDone={async () => reloadLogin()} />;
 
   /*
    * A failed lookup is not a refusal.
@@ -3370,6 +3390,100 @@ function AccountSourcesPanel({ settings, setSettings, stmtRows, mt5Reports, okxR
         </p>
       </div>
     </section>
+  );
+}
+
+/*
+ * The number a client signs in with, shown to the client.
+ *
+ * They will be asked for it on the phone, they will be asked for it in an email, and the one
+ * place they cannot look it up is the screen they are already signed in to — unless it is
+ * here. The desk issued it; the client should not have to ring up to be told it again.
+ */
+function MyLoginPanel() {
+  const [login, setLogin] = useState(undefined);   // undefined while loading, null if none
+  useEffect(() => {
+    let live = true;
+    db.loadMyLogin?.().then((r) => { if (live) setLogin(r); }).catch(() => { if (live) setLogin(null); });
+    return () => { live = false; };
+  }, []);
+
+  if (login === undefined || login === null) return null;
+
+  const when = login.last_sign_in_at
+    ? new Date(login.last_sign_in_at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    : null;
+
+  return (
+    <div className="pb">
+      <p style={{ margin: "0 0 4px" }}>
+        Your login ID is <b className="num" style={{ fontSize: 18, letterSpacing: ".5px" }}>{login.login_id}</b>
+        {login.status !== "active" && <span className="pill bad" style={{ marginLeft: 8 }}>suspended</span>}
+      </p>
+      <p className="faint" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+        Sign in with this and your password. It is the number to quote when you get in touch.
+        {when && <> Last used {when}.</>}
+        {/*
+          * Said plainly, because a client who has been told "we are moving to login IDs"
+          * will otherwise assume their email has stopped working and not try it.
+          */}
+        <br />Your email address still signs you in as well, for now.
+      </p>
+    </div>
+  );
+}
+
+/*
+ * The password an admin issued, changed before anything else happens.
+ *
+ * The desk types the first password, which means the desk knows it. Until it is replaced,
+ * the account has a credential that two people hold and only one of them chose — so this
+ * stands between the client and their book rather than beside it.
+ */
+function MustChangePassword({ onDone }) {
+  const [pw, setPw] = useState("");
+  const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+
+  const tooShort = pw.length > 0 && pw.length < 10;
+  const mismatch = again.length > 0 && pw !== again;
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (pw.length < 10 || pw !== again) return;
+    setBusy(true); setErr(null);
+    try {
+      await auth.changePassword(pw);
+      await onDone?.();
+    } catch (e2) { setErr(e2.message || "That did not work."); setBusy(false); }
+  };
+
+  return (
+    <SignInPage>
+      <form className="signin-card" onSubmit={submit}>
+        <h2>Choose your password</h2>
+        <p className="lede">
+          The password you were given was set by the desk, so somebody else knows it. Pick your own
+          and nobody else will.
+        </p>
+        {err && <div className="signin-err">{err}</div>}
+        <F label="New password" hint="At least 10 characters">
+          <input className="in" type="password" autoComplete="new-password" required autoFocus
+            value={pw} onChange={(e) => setPw(e.target.value)} />
+        </F>
+        {tooShort && <p className="faint" style={{ margin: "-4px 0 8px", fontSize: 11.5 }}>A few more characters.</p>}
+        <F label="And again">
+          <input className="in" type="password" autoComplete="new-password" required
+            value={again} onChange={(e) => setAgain(e.target.value)} />
+        </F>
+        {mismatch && <p className="warn" style={{ margin: "-4px 0 8px", fontSize: 11.5 }}>Those two do not match.</p>}
+        <button className="btn full" type="submit" disabled={busy || pw.length < 10 || pw !== again}>
+          {busy ? "Saving…" : "Save it and carry on"}
+        </button>
+        <button type="button" className="linklike" onClick={() => auth.signOut()}>Sign out instead</button>
+      </form>
+    </SignInPage>
   );
 }
 
@@ -5570,6 +5684,7 @@ function SettingsTab({ settings, setSettings, pf, fills, reloadFills, stmtRows, 
           { id: "limits", title: "Your limits", node: <LimitsPanel settings={settings} setSettings={setSettings} pf={pf} addBroker={addBroker} /> },
           /* Before "Delete or reset data", deliberately: the thing you want in reach the
              moment before you destroy something is the thing that gets it back. */
+          ...(isRemote ? [{ id: "mylogin", title: "Your login", node: <MyLoginPanel /> }] : []),
           { id: "backup", title: "Backup", node: <BackupPanel settings={settings} setSettings={setSettings} fills={fills} stmtRows={stmtRows} reloadFills={reloadFills} reloadStatements={reloadStatements} /> },
           { id: "reset", title: "Delete or reset data", node: <ResetPanel settings={settings} setSettings={setSettings} fills={fills} reloadFills={reloadFills} /> },
           /* Only where there is an account to close. In browser-storage mode there is no

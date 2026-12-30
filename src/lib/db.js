@@ -172,6 +172,23 @@ const remote = {
    * from the cells on every visit, so a better reader later applies to reports already
    * uploaded. NO_TABLE where the migration has not been applied, as the statements do.
    */
+  /*
+   * The login id this account signs in with, read by the account itself.
+   *
+   * Row level security allows exactly one row here — your own. There is no policy for
+   * reading anybody else's, because ids are sequential and one readable row belonging to
+   * another account is a list of every account that exists.
+   *
+   * Null where the desk has not issued one, which is every account until it has.
+   */
+  async loadMyLogin() {
+    const { data, error } = await supabase
+      .from("client_logins")
+      .select("login_id, status, must_change_password, last_sign_in_at")
+      .maybeSingle();
+    if (error) { if (noTable(error).code === "NO_TABLE") return null; throw error; }
+    return data || null;
+  },
   async loadMt5Reports() {
     const { data, error } = await supabase.from("mt5_reports")
       .select("checksum, file_name, account, broker, currency, leverage, period_from, period_to, balance, credit, equity, sheet")
@@ -248,6 +265,29 @@ export const auth = isRemote
         return { mustChangePassword: Boolean(body.mustChangePassword) };
       },
       async signOut() { await supabase.auth.signOut(); },
+      /*
+       * Change your own password.
+       *
+       * Supabase checks the session, so this can only ever change the password of whoever is
+       * signed in — there is no user id to pass and therefore none to tamper with. The
+       * must-change flag is cleared by the server after this succeeds, not here: a browser
+       * that could clear it could skip the change.
+       */
+      async changePassword(password) {
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error) throw error;
+        const r = await fetch("/api/password-changed", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(await (async () => { const t = await this.accessToken(); return t ? { Authorization: `Bearer ${t}` } : {}; })()),
+          },
+        });
+        if (!r.ok) {
+          const body = await r.json().catch(() => ({}));
+          throw new Error(body.error || "Your password was changed but the account was not updated. Sign in again.");
+        }
+      },
       /*
        * Sign up, carrying the details they gave with them.
        *
@@ -444,6 +484,8 @@ const local = {
    * failure: it is reported as what it is, so the trader is told their browser is full
    * rather than told their report is broken.
    */
+  // Browser-storage mode has one account and nobody to issue it a number.
+  async loadMyLogin() { return null; },
   async loadMt5Reports() { await demoReady; try { return JSON.parse(localStorage.getItem(LS_MT5) || "[]"); } catch { return []; } },
   async saveMt5Reports(rows) {
     const cur = await this.loadMt5Reports();

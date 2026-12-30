@@ -59,6 +59,26 @@ drop policy if exists "own login: read" on public.client_logins;
 create policy "own login: read" on public.client_logins
   for select using (auth.uid() = user_id);
 
+/*
+ * The next id, issued once and never handed out twice.
+ *
+ * A sequence rather than `max(login_id) + 1`: two admins creating a client at the same
+ * moment would both read the same maximum and both try to write it, and the one that lost
+ * would fail in front of somebody who had already been told their number. A sequence has no
+ * such moment — and it does not go backwards when a login is deleted, so an id is never
+ * reused and an old client's history never lands on a new one.
+ *
+ * SECURITY DEFINER with execute revoked from everybody: the service role calls it from the
+ * admin endpoint, and nothing else can draw an id.
+ */
+create or replace function public.next_login_id()
+  returns text language sql security definer set search_path = public as $$
+    select lpad(nextval('public.login_id_seq')::text, 6, '0')
+  $$;
+
+revoke all on function public.next_login_id() from public;
+revoke all on function public.next_login_id() from anon, authenticated;
+
 comment on table public.client_logins is
   'Six-digit login ids for clients. The account''s email is untouched and still used for receipts and Stripe; this is only how they sign in.';
 
