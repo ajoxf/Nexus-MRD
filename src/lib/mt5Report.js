@@ -322,8 +322,43 @@ export const fromStoredMt5 = (row) => ({
  * refs and the importer keeps one copy — which is exactly the duplication
  * that put one December's trades into this database twice.
  */
-export function fillsFromMt5Report(report, { brokerId = "mt5" } = {}) {
+/**
+ * The Nexus account id for one MT5 login.
+ *
+ * ---------------------------------------------------------------------------
+ * WHY EVERY MT5 LOGIN IS ITS OWN ACCOUNT
+ * ---------------------------------------------------------------------------
+ * A desk running this algo has several MT5 logins — the placing system wants leg A on one
+ * and leg B on another, and a trader may run more besides. They are SEPARATE ACCOUNTS at
+ * the broker: separate money, separate margin, separate statements.
+ *
+ * Put their fills on one Nexus account and the book nets them against each other. Long gold
+ * on one login and short gold on another reads as flat, so the margin tied up vanishes from
+ * the screen and a close can be matched against an opening price from an account that never
+ * held it — which gives every closed trade a wrong P&L while the total still looks right.
+ *
+ * Three logins went in under one id before this existed. Their realised figures were
+ * -$129.90, -$204.70 and -$1,399.00; the screen showed one number and no way to tell that
+ * one account had lost ten times what another had.
+ *
+ * Spreads still pair ACROSS logins — that is what `:A` and `:B` are for, and spreadsAcross()
+ * pools every uploaded report. Pairing spanning accounts and accounting keeping them apart
+ * are not in tension: one is a trade, the other is whose money is at risk.
+ */
+export const mt5BrokerId = (account) => {
+  const a = String(account ?? "").trim();
+  return a ? `mt5:${a}` : "mt5";
+};
+
+/** What that account is called on screen. */
+export const mt5BrokerName = (account) => {
+  const a = String(account ?? "").trim();
+  return a ? `MT5 · ${a}` : "MT5";
+};
+
+export function fillsFromMt5Report(report, { brokerId = null } = {}) {
   const account = String(report?.account ?? "").trim();
+  const broker = brokerId || mt5BrokerId(account);
   const out = [];
 
   for (const p of report?.positions ?? []) {
@@ -341,7 +376,7 @@ export function fillsFromMt5Report(report, { brokerId = "mt5" } = {}) {
     const key = `mt5|${account || "?"}|${ticket}`;
 
     out.push({
-      ts: openTs, broker: brokerId, product: String(p.symbol ?? "").trim(),
+      ts: openTs, broker, product: String(p.symbol ?? "").trim(),
       side: opened, qty, price: Number(p.openPrice), fee: 0,
       ref: `${key}|open`, account: account || null, position: ticket,
       source: "mt5-report", order_id: ticket, is_leg: false,
@@ -361,7 +396,7 @@ export function fillsFromMt5Report(report, { brokerId = "mt5" } = {}) {
      * as a worse month rather than as a bug.
      */
     out.push({
-      ts: closeTs, broker: brokerId, product: String(p.symbol ?? "").trim(),
+      ts: closeTs, broker, product: String(p.symbol ?? "").trim(),
       side: closed, qty, price: Number(p.closePrice),
       fee: Number((Number(p.commission || 0) + Number(p.swap || 0)).toFixed(6)),
       ref: `${key}|close`, account: account || null, position: ticket,

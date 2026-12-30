@@ -30,7 +30,7 @@ import { reconstructionDays, buildSeries, snapshotRows, mergeSnapshot, endOfDay,
 import { FIELDS, parseCsvFile, parsePastedText, mappingFor, rowsToFills, classifyFills, estimateSizes, ORIENT_TEMPLATE_CSV, MT5_TEMPLATE_CSV } from "./lib/csv.js";
 import { defaultSize, sizeOf } from "./lib/contracts.js";
 import { spreadsAcross, summarise as mt5Summarise, legMargin, spreadMargin, peakMargin, instrumentsIn } from "./lib/mt5Spreads.js";
-import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf, fillsFromMt5Report, statedProfit } from "./lib/mt5Report.js";
+import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf, fillsFromMt5Report, statedProfit, mt5BrokerId, mt5BrokerName } from "./lib/mt5Report.js";
 import { summaryRows, monthsIn } from "./lib/cumulative.js";
 
 // ---------- defaults ----------
@@ -3213,10 +3213,36 @@ function Mt5Panel({ settings, setSettings, reloadFills }) {
    * guardrails read them. A second set kept for this screen would drift from the first, and
    * the two would disagree about what a position is worth on the day that mattered.
    */
-  const brokerIx = (settings?.brokers ?? []).findIndex((b) => b.id === "mt5");
-  const broker = brokerIx >= 0 ? settings.brokers[brokerIx] : null;
-  const specs = useMemo(() => ({ ...(broker?.products ?? {}) }), [broker]);
-  const leverage = Number(broker?.leverage) || null;
+  /*
+   * EVERY MT5 LOGIN IS ITS OWN ACCOUNT.
+   *
+   * They are separate accounts at the broker — separate money, separate margin, separate
+   * statements — so they are separate accounts here. Merged, the book nets one login's
+   * longs against another's shorts and the margin tied up disappears from the screen.
+   *
+   * Contract sizes and leverage are read from whichever MT5 account has them set: a lot of
+   * gold is a hundred ounces on every login, and asking a trader to type that once per
+   * account is how one of them ends up different from the others.
+   */
+  const mt5Brokers = useMemo(
+    () => (settings?.brokers ?? []).filter((b) => b.id === "mt5" || String(b.id).startsWith("mt5:")),
+    [settings],
+  );
+  const specs = useMemo(() => {
+    const out = {};
+    for (const b of mt5Brokers) {
+      for (const [sym, spec] of Object.entries(b.products ?? {})) {
+        const have = out[sym] ?? {};
+        out[sym] = {
+          size: Number(have.size) > 0 ? have.size : spec?.size,
+          margin: Number(have.margin) > 0 ? have.margin : spec?.margin,
+          lev: Number(have.lev) > 0 ? have.lev : spec?.lev,
+        };
+      }
+    }
+    return out;
+  }, [mt5Brokers]);
+  const leverage = Number(mt5Brokers.find((b) => Number(b.leverage) > 0)?.leverage) || null;
   const opts = useMemo(() => ({ specs, leverage }), [specs, leverage]);
 
   const current = reports?.[pick] ?? reports?.[0] ?? null;
@@ -3250,7 +3276,7 @@ function Mt5Panel({ settings, setSettings, reloadFills }) {
    */
   const tie = useMemo(() => {
     if (!reports?.length) return null;
-    const rows = reports.flatMap((r) => fillsFromMt5Report(r.report, { brokerId: broker?.id || "mt5" }));
+    const rows = reports.flatMap((r) => fillsFromMt5Report(r.report));
     if (!rows.length) return null;
     const stated = reports.reduce((t, r) => t + statedProfit(r.report), 0);
     const sizeFn = (b, product) => Number(specs?.[product]?.size) || 0;
@@ -3270,14 +3296,22 @@ function Mt5Panel({ settings, setSettings, reloadFills }) {
    * are set — the same order scenario.js uses, because two places in one product disagreeing
    * about what a position ties up is worse than either answer.
    */
+  /*
+   * A size typed once reaches EVERY MT5 account.
+   *
+   * The instruments are the same on every login — the same gold, at the same broker, under
+   * the same contract. Writing to one account only would leave the others on a default, and
+   * the margin on those screens would be wrong by whatever factor the default happens to be,
+   * with every price still correct.
+   */
+  const isMt5 = (b) => b.id === "mt5" || String(b.id).startsWith("mt5:");
   const setField = (symbol, field, value) => {
-    if (brokerIx < 0) return;
     const raw = String(value ?? "").replace(/[\s,]/g, "");
     const n = Number(raw);
     const kept = raw !== "" && Number.isFinite(n) && n > 0 ? n : "";
     setSettings({
       ...settings,
-      brokers: settings.brokers.map((b, i) => (i !== brokerIx ? b : {
+      brokers: (settings.brokers ?? []).map((b) => (!isMt5(b) ? b : {
         ...b,
         products: {
           ...(b.products ?? {}),
@@ -3287,9 +3321,9 @@ function Mt5Panel({ settings, setSettings, reloadFills }) {
     });
   };
   const setLeverage = (value) => {
-    if (brokerIx < 0) return;
     const n = Number(value);
-    setSettings({ ...settings, brokers: settings.brokers.map((b, i) => (i !== brokerIx ? b : { ...b, leverage: Number.isFinite(n) && n > 0 ? n : b.leverage })) });
+    if (!Number.isFinite(n) || n <= 0) return;
+    setSettings({ ...settings, brokers: (settings.brokers ?? []).map((b) => (!isMt5(b) ? b : { ...b, leverage: n })) });
   };
 
   const upload = async (files) => {
@@ -3323,8 +3357,47 @@ function Mt5Panel({ settings, setSettings, reloadFills }) {
        * adds nothing: the importer recognises its own rows.
        */
       let booked = 0;
+      let madeAccounts = 0;
       if (fresh.length) {
-        const rows = fresh.flatMap((r) => fillsFromMt5Report(r.report, { brokerId: broker?.id || "mt5" }));
+        /*
+         * An account per MT5 login, made here rather than left to be inferred.
+         *
+         * Nexus creates a broker account for any unknown id it finds in fills, but it names
+         * it after the id and gives it a default capital — which is how an account called
+         * `bmu14kypi` carrying a confident $100,000 appeared on this desk. Naming them
+         * properly, and leaving capital at zero so the screen asks, is the difference
+         * between a figure a trader set and one the software invented.
+         */
+        const wanted = new Map();
+        for (const r of fresh) {
+          const acct = String(r.report.account ?? "").trim();
+          const id = mt5BrokerId(acct);
+          if (!wanted.has(id)) wanted.set(id, { id, acct, report: r.report });
+        }
+        const have = new Set((settings.brokers ?? []).map((b) => b.id));
+        const fresh2 = [...wanted.values()].filter((w) => !have.has(w.id));
+        if (fresh2.length) {
+          // Contract sizes already set on another MT5 login apply here too: same broker,
+          // same instruments, same contract.
+          const seed = (settings.brokers ?? []).find((b) => String(b.id).startsWith("mt5:") || b.id === "mt5");
+          setSettings({
+            ...settings,
+            brokers: [...(settings.brokers ?? []), ...fresh2.map((w) => ({
+              ...NEW_BROKER,
+              id: w.id,
+              name: mt5BrokerName(w.acct),
+              currency: w.report.currency || "USD",
+              leverage: Number(seed?.leverage) || NEW_BROKER.leverage,
+              // Deliberately 0: capital deployed is the trader's figure, and the cumulative
+              // table says "set it" rather than showing a return on a number nobody chose.
+              capital: 0,
+              products: { ...(seed?.products ?? {}) },
+            }))],
+          });
+          madeAccounts = fresh2.length;
+        }
+
+        const rows = fresh.flatMap((r) => fillsFromMt5Report(r.report));
         if (rows.length) {
           const res = await db.addFills(rows);
           booked = res?.added ?? 0;
@@ -3335,6 +3408,7 @@ function Mt5Panel({ settings, setSettings, reloadFills }) {
       setState(["ok", [
         fresh.length ? `${fresh.length} report${fresh.length === 1 ? "" : "s"} opened and kept` : null,
         booked ? `${booked} fills added to the book` : fresh.length ? "no new fills — already in the book" : null,
+        madeAccounts ? `${madeAccounts} MT5 account${madeAccounts === 1 ? "" : "s"} created — set the capital in Settings` : null,
         repeats ? `${repeats} already here` : null, ...problems,
       ].filter(Boolean).join(" · ")]);
     } catch (e) {

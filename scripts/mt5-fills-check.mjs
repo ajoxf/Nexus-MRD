@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { parseMt5Report, fillsFromMt5Report, statedProfit } from '../src/lib/mt5Report.js';
+import { parseMt5Report, fillsFromMt5Report, statedProfit, mt5BrokerId, mt5BrokerName } from '../src/lib/mt5Report.js';
 import { computeBook } from '../src/lib/positions.js';
 
 /*
@@ -29,7 +29,39 @@ const fills = fillsFromMt5Report(report);
 eq('eighteen closed positions make thirty-six fills', fills.length, 36);
 eq('every one is tagged as coming from a report',
    [...new Set(fills.map((f) => f.source))], ['mt5-report']);
-eq('and lands on the MT5 account', [...new Set(fills.map((f) => f.broker))], ['mt5']);
+/*
+ * EVERY MT5 LOGIN IS ITS OWN ACCOUNT.
+ *
+ * They are separate accounts at the broker - separate money, separate margin, separate
+ * statements. Put their fills on one Nexus account and the book nets them against each
+ * other: long gold on one login and short gold on another reads as flat, the margin tied up
+ * vanishes from the screen, and a close can be matched to an opening price from an account
+ * that never held it - which gives every closed trade a wrong P&L while the total still
+ * looks right.
+ *
+ * Three logins went in under one id before this existed. Their realised figures were
+ * -$129.90, -$204.70 and -$1,399.00, and the screen showed one number.
+ */
+eq('the fills land on this login\u2019s own account',
+   [...new Set(fills.map((f) => f.broker))], ['mt5:900001']);
+eq('the id is derived from the login', mt5BrokerId('100156'), 'mt5:100156');
+eq('and reads as an account, not an id', mt5BrokerName('100156'), 'MT5 \u00b7 100156');
+eq('a report with no account number still has somewhere to go', mt5BrokerId(''), 'mt5');
+
+/*
+ * Two logins trading the SAME instrument must not merge. This is the shape of the real
+ * desk: three logins, all trading gold, none of them each other's.
+ */
+const two = [
+  fillsFromMt5Report({ account: '100030', positions: [{ id: '1', symbol: 'GOLDG27.r', side: 'buy', volume: 1,
+    openedAt: '2026.12.16 09:00:00', openPrice: 3600, closedAt: '2026.12.16 10:00:00', closePrice: 3610, commission: 0, swap: 0, profit: 0 }] }),
+  fillsFromMt5Report({ account: '100156', positions: [{ id: '1', symbol: 'GOLDG27.r', side: 'sell', volume: 1,
+    openedAt: '2026.12.16 09:00:00', openPrice: 3600, closedAt: '2026.12.16 10:00:00', closePrice: 3610, commission: 0, swap: 0, profit: 0 }] }),
+].flat();
+eq('the same ticket on two logins is two accounts',
+   [...new Set(two.map((f) => f.broker))], ['mt5:100030', 'mt5:100156']);
+eq('and two different fills, so neither nets the other away',
+   new Set(two.map((f) => f.ref)).size, two.length);
 
 /*
  * A position is an open and a close, and the close is the OTHER side. Getting this backwards
