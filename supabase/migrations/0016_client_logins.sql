@@ -79,6 +79,42 @@ create or replace function public.next_login_id()
 revoke all on function public.next_login_id() from public;
 revoke all on function public.next_login_id() from anon, authenticated;
 
+/*
+ * Recovery codes, so a lost phone is not a phone call.
+ *
+ * Supabase handles the authenticator app itself; it does not do recovery codes, and without
+ * them every lost phone becomes an admin clearing somebody's second factor by hand — which
+ * is precisely the moment an attacker rings the desk pretending to be a client.
+ *
+ * Only a HASH is kept. The codes are shown once at enrolment and never again, so a desk that
+ * is asked "what were my codes" can only answer "here are ten new ones", which is the right
+ * answer. SHA-256 is enough here and would not be for a password: these are fifty bits of
+ * randomness this system generated, not something a person chose and reuses elsewhere.
+ */
+create table if not exists public.client_recovery_codes (
+  id         uuid primary key default gen_random_uuid(),
+  user_id    uuid not null references auth.users (id) on delete cascade,
+  code_hash  text not null,
+  used_at    timestamptz,
+  created_at timestamptz not null default now(),
+  unique (user_id, code_hash)
+);
+
+create index if not exists client_recovery_codes_user on public.client_recovery_codes (user_id) where used_at is null;
+
+alter table public.client_recovery_codes enable row level security;
+
+/*
+ * No policy at all. Not even reading your own.
+ *
+ * A client never needs to read these back — they were shown once — and a readable hash is a
+ * thing to grind offline at leisure. Issuing and spending them both happen on the server
+ * with the service role, which is the only code that ever sees this table.
+ */
+
+comment on table public.client_recovery_codes is
+  'Hashed one-time codes for getting back in when the authenticator is lost. Never readable by the client; issued and spent server-side only.';
+
 comment on table public.client_logins is
   'Six-digit login ids for clients. The account''s email is untouched and still used for receipts and Stripe; this is only how they sign in.';
 

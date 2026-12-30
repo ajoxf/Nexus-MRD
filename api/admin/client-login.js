@@ -17,7 +17,7 @@ import { generateTempPassword, looksLikeLoginId } from "../../src/lib/logins.js"
  * gated on the admins table, checked on the server with the service role, never on anything
  * the browser claimed.
  */
-const ACTIONS = ["issue", "reset-password", "clear-lockout", "suspend", "resume"];
+const ACTIONS = ["issue", "reset-password", "clear-lockout", "clear-2fa", "suspend", "resume"];
 
 export default async function handler(request, response) {
   if (request.method !== "POST") return json(response, 405, { error: "Use POST." });
@@ -114,6 +114,32 @@ export default async function handler(request, response) {
       .update({ failures: 0, last_failure_at: null }).eq("user_id", userId);
     if (error) return json(response, 500, { error: "Could not clear that." });
     return json(response, 200, { ok: true, loginId: existing.login_id });
+  }
+
+  if (action === "clear-2fa") {
+    /*
+     * The last resort, and the one an attacker will ask for.
+     *
+     * A client with a lost phone and recovery codes needs nobody: they spend a code and
+     * enrol the new phone themselves. This is for the one who has lost both — and because
+     * it is a phone call asking to have a second factor removed, it is exactly the call a
+     * confident stranger makes. The desk is the check; the software's job is to make sure
+     * the desk knows that is what it is doing.
+     *
+     * Their recovery codes go too. Leaving the old set live would hand somebody ten ways
+     * past the factor they are about to enrol.
+     */
+    const { data: factors, error: listError } = await db.auth.admin.mfa.listFactors({ userId });
+    if (listError) return json(response, 500, { error: "Could not read their authenticator." });
+    for (const f of factors?.factors ?? []) {
+      await db.auth.admin.mfa.deleteFactor({ userId, id: f.id });
+    }
+    await db.from("client_recovery_codes").delete().eq("user_id", userId);
+    return json(response, 200, {
+      ok: true,
+      loginId: existing.login_id,
+      cleared: (factors?.factors ?? []).length,
+    });
   }
 
   const status = action === "suspend" ? "suspended" : "active";

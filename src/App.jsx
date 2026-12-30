@@ -1114,6 +1114,10 @@ function AdminLogins({ rows, onRefresh }) {
                             </button>
                             {locked && <button className="btn ghost" disabled={working}
                               onClick={() => act(row, "clear-lockout")}>Clear lockout</button>}
+                            <button className="btn ghost" disabled={working}
+                              onClick={() => act(row, "clear-2fa", `Remove the authenticator for ${row.email}?\n\nOnly do this if you are certain who you are speaking to. It also deletes their recovery codes, and they will set up a new authenticator next time they sign in.\n\nIf they still have a recovery code, they do not need this — they can do it themselves.`)}>
+                              Clear 2FA
+                            </button>
                             {login.status === "active"
                               ? <button className="btn ghost" disabled={working}
                                   onClick={() => act(row, "suspend", `Suspend the login for ${row.email}?\n\nTheir data is untouched and they can still sign in with their email address.`)}>Suspend</button>
@@ -1137,6 +1141,9 @@ function AdminLogins({ rows, onRefresh }) {
             door is still open, they can still sign in that way.
             {" "}A lockout clears itself after fifteen minutes; the button is for a client on the phone who
             cannot wait.
+            {" "}<b>Clear 2FA is the one to be careful with.</b> A client who still has a recovery code does
+            not need you — they can remove the authenticator themselves. Somebody asking you to do it has
+            lost both, or is not who they say they are.
           </p>
         </div>
       </section>
@@ -1890,10 +1897,23 @@ function Gate({ user }) {
   }, []);
   useEffect(reload, [reload]);
 
+  const [mfa, setMfa] = useState(undefined);       // undefined while loading
+
   const reloadLogin = useCallback(() => {
     db.loadMyLogin?.().then((r) => setLogin(r ?? null)).catch(() => setLogin(null));
   }, []);
   useEffect(() => { reloadLogin(); }, [reloadLogin]);
+
+  const reloadMfa = useCallback(() => {
+    if (!auth.mfa) { setMfa({ factors: [], level: { current: null, next: null } }); return; }
+    Promise.all([auth.mfa.factors(), auth.mfa.level()])
+      .then(([factors, level]) => setMfa({ factors, level }))
+      // A failed MFA lookup must not become a lock-out. If we cannot tell, we let them
+      // through to the same desk they would have reached a minute ago, rather than refusing
+      // somebody their own book over a network blip.
+      .catch(() => setMfa({ factors: [], level: { current: null, next: null } }));
+  }, []);
+  useEffect(() => { reloadMfa(); }, [reloadMfa]);
 
   if (sub === undefined && !err) return <div className="auth dim">Checking your subscription…</div>;
   if (login === undefined && !err) return <div className="auth dim">Checking your account…</div>;
@@ -1910,6 +1930,32 @@ function Gate({ user }) {
    * back on a live session would otherwise walk straight past it.
    */
   if (login?.must_change_password) return <MustChangePassword onDone={async () => reloadLogin()} />;
+
+  if (mfa === undefined && !err) return <div className="auth dim">Checking your account…</div>;
+
+  /*
+   * THE CODE, BEFORE THE BOOK.
+   *
+   * `next` above `current` is Supabase saying: this account has a verified second factor and
+   * this session has not used it yet. Nothing else is a reliable signal — a session can be
+   * resumed from storage days later, long past the sign-in that created it.
+   */
+  if (mfa?.level?.next === "aal2" && mfa.level.current === "aal1" && mfa.factors.length) {
+    return <TotpChallenge factor={mfa.factors[0]} onDone={async () => { reloadMfa(); }} />;
+  }
+
+  /*
+   * Enrolment is required of accounts the desk has issued a login to, and offered to the
+   * rest.
+   *
+   * Not everybody at once, deliberately. Forcing it on every account the moment this ships
+   * includes whoever is holding the admin screens — and an admin who cannot get in has no
+   * second route, because the thing that fixes a locked-out client IS the admin screen.
+   * Clients first, then tighten this line once the desk itself is enrolled.
+   */
+  if (login && mfa && mfa.factors.length === 0) {
+    return <EnrolTotp onDone={async () => { reloadMfa(); }} />;
+  }
 
   /*
    * A failed lookup is not a refusal.
@@ -3538,6 +3584,204 @@ function AccountSourcesPanel({ settings, setSettings, stmtRows, mt5Reports, okxR
         </p>
       </div>
     </section>
+  );
+}
+
+/*
+ * Setting up the authenticator, and the ten codes that come with it.
+ *
+ * Shown once, in one sitting: scan, prove it works, then write the codes down. Splitting it
+ * — enrol now, codes later — is how somebody ends up enrolled with no way back, and they
+ * find out the day they drop their phone.
+ */
+function EnrolTotp({ onDone }) {
+  const [step, setStep] = useState("start");   // start | verify | codes
+  const [factor, setFactor] = useState(null);
+  const [code, setCode] = useState("");
+  const [codes, setCodes] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  const begin = async () => {
+    setBusy(true); setErr(null);
+    try { setFactor(await auth.mfa.enrol()); setStep("verify"); }
+    catch (e) { setErr(e.message || "Could not start that."); }
+    finally { setBusy(false); }
+  };
+
+  const confirm = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr(null);
+    try {
+      await auth.mfa.verify(factor.id, code);
+      /*
+       * The codes are fetched AFTER the factor is proved, never before.
+       *
+       * Handing somebody ten recovery codes for an enrolment that then fails leaves them
+       * holding codes for a second factor they do not have.
+       */
+      const r = await fetch("/api/recovery-codes", { method: "POST", headers: await authHeader() });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || "Set up, but your recovery codes could not be made.");
+      setCodes(body.codes);
+      setStep("codes");
+    } catch (e2) {
+      setErr(e2.message?.includes("Invalid") ? "That code was not right. Try the next one it shows." : (e2.message || "That did not work."));
+    } finally { setBusy(false); }
+  };
+
+  const cancel = async () => { if (factor) await auth.mfa.cancelEnrolment(factor.id); onDone?.(); };
+
+  return (
+    <SignInPage>
+      <div className="signin-card">
+        {step === "start" && (<>
+          <h2>Set up your authenticator</h2>
+          <p className="lede">
+            One more step before your book. From now on you will need your password and a six-digit
+            code from your phone — so a stolen password on its own is worth nothing.
+          </p>
+          {err && <div className="signin-err">{err}</div>}
+          <p className="faint" style={{ fontSize: 12, lineHeight: 1.6 }}>
+            You will need an authenticator app. Google Authenticator, Authy, 1Password and the
+            password manager built into your phone all work.
+          </p>
+          <button className="btn full" onClick={begin} disabled={busy}>{busy ? "Starting…" : "Start"}</button>
+        </>)}
+
+        {step === "verify" && (<>
+          <h2>Scan this</h2>
+          {err && <div className="signin-err">{err}</div>}
+          {factor?.qr && (
+            <div style={{ display: "grid", placeItems: "center", margin: "6px 0 10px" }}>
+              {/* Supabase returns the QR as an SVG data URI. */}
+              <img src={factor.qr} alt="Scan this with your authenticator app" width={196} height={196}
+                style={{ background: "#fff", borderRadius: 6, border: "1px solid var(--line)" }} />
+            </div>
+          )}
+          <p className="faint" style={{ fontSize: 11.5, margin: "0 0 10px", wordBreak: "break-all" }}>
+            {/* The typed-in fallback, for a desktop authenticator with no camera. */}
+            Can't scan? Type this key instead: <b className="num">{factor?.secret}</b>
+          </p>
+          <form onSubmit={confirm}>
+            <F label="The six-digit code it shows" hint="It changes every thirty seconds">
+              <input className="in num" inputMode="numeric" autoComplete="one-time-code" required autoFocus
+                maxLength={6} placeholder="000000" value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
+            </F>
+            <button className="btn full" type="submit" disabled={busy || code.length !== 6}>
+              {busy ? "Checking…" : "Confirm"}
+            </button>
+          </form>
+          <button type="button" className="linklike" onClick={cancel}>Cancel</button>
+        </>)}
+
+        {step === "codes" && (<>
+          <h2>Write these down</h2>
+          <p className="lede">
+            Ten one-time codes. If you lose your phone, one of these gets you back in — and without
+            one, getting back in means a phone call and somebody taking your word for who you are.
+          </p>
+          <div className="num" style={{
+            display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 14px",
+            background: "var(--panel2)", border: "1px solid var(--line)", borderRadius: 6,
+            padding: "10px 12px", margin: "0 0 10px", fontSize: 13.5, letterSpacing: ".3px",
+          }}>
+            {(codes ?? []).map((c) => <span key={c}>{c}</span>)}
+          </div>
+          <button className="btn ghost full" onClick={() => {
+            navigator.clipboard?.writeText((codes ?? []).join("\n")).then(() => setCopied(true), () => setCopied(false));
+          }}>{copied ? "Copied" : "Copy them"}</button>
+          <p className="faint" style={{ fontSize: 11.5, lineHeight: 1.6, margin: "10px 0" }}>
+            <b>This is the only time they are shown.</b> Nobody can read them back to you — only a hash
+            is kept — so if they are lost, the answer is ten new ones, not a lookup.
+          </p>
+          <button className="btn full" onClick={() => onDone?.()}>I have saved them</button>
+        </>)}
+      </div>
+    </SignInPage>
+  );
+}
+
+/*
+ * The code, asked for at the start of a session.
+ *
+ * Password proves what they know; this proves what they hold. The whole point is that
+ * somebody who has taken the first still cannot get in.
+ */
+function TotpChallenge({ factor, onDone }) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const [lost, setLost] = useState(false);
+  const [recovery, setRecovery] = useState("");
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr(null);
+    try { await auth.mfa.verify(factor.id, code); await onDone?.(); }
+    catch (e2) {
+      setErr(e2.message?.includes("Invalid") ? "That code was not right. Wait for the next one and try again." : (e2.message || "That did not work."));
+      setBusy(false);
+    }
+  };
+
+  const useRecovery = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr(null);
+    try {
+      const r = await fetch("/api/recovery-use", {
+        method: "POST", headers: await authHeader(), body: JSON.stringify({ code: recovery }),
+      });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || "That code is not usable.");
+      // The factor is gone, so the next thing they see is enrolling the phone in their hand.
+      await onDone?.();
+    } catch (e2) { setErr(e2.message); setBusy(false); }
+  };
+
+  return (
+    <SignInPage>
+      <div className="signin-card">
+        <h2>{lost ? "Use a recovery code" : "Your six-digit code"}</h2>
+        <p className="lede">
+          {lost
+            ? "One of the ten you saved when you set this up. It will remove the authenticator so you can set up the phone you have now."
+            : "From your authenticator app. Your password alone is not enough to reach your book."}
+        </p>
+        {err && <div className="signin-err">{err}</div>}
+        {lost ? (
+          <form onSubmit={useRecovery}>
+            <F label="Recovery code">
+              <input className="in num" required autoFocus placeholder="ABCDE-FGHJK"
+                value={recovery} onChange={(e) => setRecovery(e.target.value.toUpperCase())} />
+            </F>
+            <button className="btn full" type="submit" disabled={busy || recovery.trim().length < 8}>
+              {busy ? "Checking…" : "Use it"}
+            </button>
+            <button type="button" className="linklike" onClick={() => { setLost(false); setErr(null); }}>
+              I have my authenticator after all
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={submit}>
+            <F label="Code" hint="It changes every thirty seconds">
+              <input className="in num" inputMode="numeric" autoComplete="one-time-code" required autoFocus
+                maxLength={6} placeholder="000000" value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
+            </F>
+            <button className="btn full" type="submit" disabled={busy || code.length !== 6}>
+              {busy ? "Checking…" : "Sign in"}
+            </button>
+            <button type="button" className="linklike" onClick={() => { setLost(true); setErr(null); }}>
+              I have lost my authenticator
+            </button>
+          </form>
+        )}
+        <button type="button" className="linklike" onClick={() => auth.signOut()}>Sign out</button>
+      </div>
+    </SignInPage>
   );
 }
 

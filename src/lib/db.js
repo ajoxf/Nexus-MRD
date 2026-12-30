@@ -265,6 +265,52 @@ export const auth = isRemote
         return { mustChangePassword: Boolean(body.mustChangePassword) };
       },
       async signOut() { await supabase.auth.signOut(); },
+
+      /*
+       * The second factor, through Supabase's own MFA.
+       *
+       * Not built here: an authenticator secret, its QR code, the thirty-second window and
+       * the clock skew either side of it are all things Supabase already does correctly, and
+       * all things that are quietly wrong in a hand-rolled version until the day somebody's
+       * phone is a minute fast.
+       *
+       * What IS ours is recovery codes, which Supabase does not do — see /api/recovery-codes.
+       */
+      mfa: {
+        /** What the current session has actually proved. "aal2" means the code was entered. */
+        async level() {
+          const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+          return { current: data?.currentLevel ?? null, next: data?.nextLevel ?? null };
+        },
+        async factors() {
+          const { data, error } = await supabase.auth.mfa.listFactors();
+          if (error) throw error;
+          // Only verified ones count. An enrolment somebody abandoned halfway is not a
+          // second factor, and treating it as one locks them out of their own account.
+          return (data?.totp ?? []).filter((f) => f.status === "verified");
+        },
+        async enrol() {
+          const { data, error } = await supabase.auth.mfa.enroll({ factorType: "totp" });
+          if (error) throw error;
+          return { id: data.id, qr: data.totp?.qr_code, secret: data.totp?.secret, uri: data.totp?.uri };
+        },
+        /** Finishes an enrolment, or clears a sign-in challenge. The same two calls either way. */
+        async verify(factorId, code) {
+          const { data: ch, error: chError } = await supabase.auth.mfa.challenge({ factorId });
+          if (chError) throw chError;
+          const { error } = await supabase.auth.mfa.verify({ factorId, challengeId: ch.id, code: String(code).replace(/\s/g, "") });
+          if (error) throw error;
+        },
+        /*
+         * Abandoning a half-finished enrolment.
+         *
+         * An unverified factor left behind makes listFactors report one that cannot be used,
+         * and the next enrolment attempt trips over it. Tidying up is part of cancelling.
+         */
+        async cancelEnrolment(factorId) {
+          try { await supabase.auth.mfa.unenroll({ factorId }); } catch { /* nothing to tidy */ }
+        },
+      },
       /*
        * Change your own password.
        *

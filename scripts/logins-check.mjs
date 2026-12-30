@@ -170,5 +170,58 @@ eq('an unknown id is not answered instantly', /setTimeout/.test(endpoint), true)
 eq('the password is checked with the anon key, not the service role',
    /createClient\(url, anon/.test(endpoint), true);
 
+/* ------------------------------------------------------- recovery codes
+
+ * ONLY A HASH IS KEPT.
+ *
+ * The codes are shown once at enrolment and never again, so a desk asked "what were my
+ * codes" can only answer "here are ten new ones" - which is the right answer. A column of
+ * plaintext would make looking them up possible, and therefore make it something that gets
+ * done.
+ */
+const issue = readFileSync(new URL('../api/recovery-codes.js', import.meta.url), 'utf8');
+eq('codes are hashed before they are stored', /code_hash: hashCode\(/.test(issue), true);
+eq('and the plaintext is never inserted', /insert\([^)]*code:/.test(issue), false);
+
+/*
+ * Issuing a fresh set while the previous set still works doubles the number of ways in and
+ * halves the point of regenerating them - which somebody does precisely because they think
+ * the old ones are compromised.
+ */
+eq('the old codes are deleted in the same breath', /\.delete\(\)\s*\.eq\("user_id"/.test(issue), true);
+
+const spend = readFileSync(new URL('../api/recovery-use.js', import.meta.url), 'utf8');
+
+/*
+ * SPENT BY THE SAME STATEMENT THAT FINDS IT.
+ *
+ * Read-then-write lets two requests arriving together both see an unused code and both
+ * succeed - one code, two uses. `.is("used_at", null)` inside the update makes the database
+ * decide, and exactly one of them comes back with a row.
+ */
+eq('a code is spent by the update that matches it',
+   /\.update\(\{ used_at[\s\S]{0,400}\.is\("used_at", null\)/.test(spend), true);
+
+/*
+ * One refusal for "wrong" and "already used". Which it was tells somebody holding a list of
+ * codes which ones are still live.
+ */
+const spendReplies = [...spend.matchAll(/return json\(response, \d+, (\{[\s\S]*?\})\);/g)].map((m) => m[1]);
+eq('every reply is accounted for', spendReplies.length > 0, true);
+eq('a refused code does not say why', spendReplies.some((r) => /not usable/.test(r)), true);
+// Scanned over the REPLIES, not the file: the comment above the refusal explains the rule
+// by naming the thing it must not say, and a whole-file match reads that as the bug.
+eq('and no reply says "already used"', spendReplies.some((r) => /already used|already spent/i.test(r)), false);
+
+/*
+ * A recovery code does not sign anybody in and cannot: the second factor is enforced in the
+ * token Supabase issues, and nothing here mints one. What it does is REMOVE the factor the
+ * client can no longer use. So the password is still needed, and a code found written down
+ * is worth nothing on its own.
+ */
+eq('spending a code requires a signed-in caller', /callerFrom\(request, db\)/.test(spend), true);
+eq('and it removes the factor rather than issuing a session',
+   /deleteFactor/.test(spend) && !/signInWith|setSession/.test(spend), true);
+
 console.log(fail ? `\n${fail} FAILED (${pass} passed)` : `\nall ${pass} passed`);
 process.exit(fail ? 1 : 0);

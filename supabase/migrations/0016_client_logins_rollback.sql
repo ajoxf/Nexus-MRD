@@ -10,6 +10,8 @@
 
 begin;
 
+drop table if exists public.client_recovery_codes;
+drop function if exists public.next_login_id();
 drop policy if exists "own login: read" on public.client_logins;
 drop table if exists public.client_logins;
 drop sequence if exists public.login_id_seq;
