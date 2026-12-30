@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 /*
  * vercel.json is only validated when Vercel reads it, which is after a deploy has already
@@ -58,10 +58,25 @@ if (rule) {
     if (re.test(path)) ok(`${path} serves the app`);
     else bad(`${path} would 404`);
   }
-  for (const path of ['/api/trial', '/api/admin/customers', '/api/admin/subscription']) {
+  for (const path of ['/api/redeem', '/api/admin/customers', '/api/admin/subscription']) {
     if (!re.test(path)) ok(`${path} stays an endpoint`);
     else bad(`${path} would be swallowed and return HTML instead of JSON`);
   }
+}
+
+/*
+ * A cron pointing at a file that no longer exists.
+ *
+ * Vercel accepts the schedule happily and calls the URL every day; the URL 404s, silently,
+ * and nothing says so until somebody wonders why the job stopped. Deleting an endpoint and
+ * forgetting its entry here is a one-line mistake with no symptom, so it is checked.
+ */
+for (const job of config.crons ?? []) {
+  const file = job.path.replace(/^\//, '') + '.js';
+  if (existsSync(new URL('../' + file, import.meta.url))) ok(`${job.path} has ${file} behind it`);
+  else bad(`${job.path} is scheduled but ${file} does not exist — it would 404 on every run`);
+  if (typeof job.schedule === 'string' && job.schedule.trim().split(/\s+/).length === 5) ok(`${job.path} has a five-field schedule`);
+  else bad(`${job.path} has a schedule Vercel will reject: ${JSON.stringify(job.schedule)}`);
 }
 
 console.log(fail ? `\n${fail} FAILED` : '\nall passed');

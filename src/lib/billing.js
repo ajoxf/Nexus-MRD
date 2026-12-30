@@ -11,7 +11,7 @@
 /**
  * Stripe status -> ours.
  *
- *   trialing            a Stripe-side trial. Ours are granted without a card, but a
+ *   trialing            a Stripe-side trial. Nexus no longer grants any itself, but a
  *                       checkout can carry one, so it has to be honoured.
  *   active              paid and current.
  *   past_due            a renewal failed and Stripe is retrying. THEY KEEP ACCESS. A bank
@@ -21,7 +21,7 @@
  *   canceled            over.
  *   incomplete          a first payment that never completed — they never had access, so
  *                       this is "nothing", not "cancelled". The difference matters: one of
- *                       them can still be offered a trial.
+ *                       them is somebody who never got in, not somebody cut off.
  *   incomplete_expired  same, and Stripe has given up.
  *   paused              a deliberate hold. No access, but not a cancellation either.
  */

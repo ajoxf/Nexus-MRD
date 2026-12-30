@@ -1,4 +1,6 @@
-import { accessState, hasAccess, canStartTrial, daysLeft } from '../src/lib/access.js';
+import { readFileSync, existsSync } from 'node:fs';
+import * as access from '../src/lib/access.js';
+const { accessState, hasAccess, daysLeft } = access;
 let fail = 0;
 const eq = (name, got, want) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) {
@@ -35,16 +37,39 @@ eq('an unknown status is out, not in', hasAccess({ status: 'wat', current_period
 eq('the period ending exactly now is over',
    hasAccess({ status: 'active', current_period_end: '2026-09-13T12:00:00Z' }, now), false);
 
-// One trial, ever.
-eq('a fresh account may trial', canStartTrial({ status: 'none' }), true);
-eq('no row at all may trial', canStartTrial(null), true);
-eq('an expired trial may NOT trial again',
-   canStartTrial({ status: 'canceled', trial_started_at: past }), false);
-eq('somebody mid-trial is not offered another',
-   canStartTrial({ status: 'trialing', trial_started_at: past }), false);
-eq('a paying customer is not offered one', canStartTrial({ status: 'active' }), false);
-eq('a lapsed payer may resubscribe but not trial',
-   canStartTrial({ status: 'canceled', trial_started_at: past }), false);
+/*
+ * Free trials were withdrawn. These are the guards against them coming back by accident.
+ *
+ * Not decoration: the whole point of removing them was that nobody can grant themselves
+ * access. A button restored in the browser is a nuisance; an endpoint restored on the
+ * server is a free product. Both are checked here, by file, so that putting either one
+ * back fails this script rather than going live quietly.
+ */
+eq('nothing exports a way to decide who may trial', typeof access.canStartTrial, 'undefined');
+eq('the self-serve trial endpoint is gone', existsSync(new URL('../api/trial.js', import.meta.url)), false);
+eq('so is the trial reminder job', existsSync(new URL('../api/cron/reminders.js', import.meta.url)), false);
+
+const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+eq('the browser never calls a trial endpoint', app.includes('/api/trial'), false);
+eq('and offers no trial button', /free trial/i.test(app), false);
+
+const emails = readFileSync(new URL('../src/lib/emails.js', import.meta.url), 'utf8');
+eq('no trial letters are left to send',
+   ['trial_started:', 'trial_ending:', 'trial_ended:'].filter((k) => emails.includes(k)), []);
+
+const cron = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8')).crons ?? [];
+eq('and nothing is scheduled to chase a trial',
+   cron.filter((c) => c.path.includes('reminders')), []);
+
+/*
+ * The status itself stays readable, deliberately.
+ *
+ * `trialing` is still settable from the admin screen and still arrives from Stripe. A row
+ * carrying it has to keep meaning "has access" — this is the test that stops a later tidy-up
+ * from locking out whoever holds one.
+ */
+eq('a granted trial still gets in',
+   hasAccess({ status: 'trialing', current_period_end: future }, now), true);
 
 eq('days left counts up, not down', daysLeft({ status: 'trialing', current_period_end: future }, now), 14);
 eq('open-ended has no days left to show', daysLeft({ status: 'active', current_period_end: null }, now), null);

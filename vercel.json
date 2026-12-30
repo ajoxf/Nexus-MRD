@@ -3,8 +3,5 @@
   "regions": ["lhr1"],
   "rewrites": [
     { "source": "/((?!api/).*)", "destination": "/index.html" }
-  ],
-  "crons": [
-    { "path": "/api/cron/reminders", "schedule": "0 9 * * *" }
   ]
 }
