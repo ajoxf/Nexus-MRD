@@ -32,6 +32,7 @@ import { defaultSize, sizeOf } from "./lib/contracts.js";
 import { spreadsAcross, summarise as mt5Summarise, legMargin, spreadMargin, peakMargin, instrumentsIn } from "./lib/mt5Spreads.js";
 import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf, fillsFromMt5Report, statedProfit, mt5BrokerId, mt5BrokerName } from "./lib/mt5Report.js";
 import { summaryRows, monthsIn } from "./lib/cumulative.js";
+import { accountSources, needsAccountNumbers, kindMeta, KINDS } from "./lib/accountKinds.js";
 
 // ---------- defaults ----------
 const ORIENT_PRODUCTS = {
@@ -2334,6 +2335,37 @@ function Tracker({ user }) {
   const [stmtRows, setStmtRows] = useState([]);
   const reloadStatements = useCallback(() => { db.loadStatements?.().then(setStmtRows).catch(() => setStmtRows([])); }, []);
   useEffect(() => { reloadStatements(); }, [reloadStatements]);
+
+  /*
+   * MT5 reports and OKX readings, read once here.
+   *
+   * The account index and the MT5 panel both need them, and two independent readers of one
+   * list is how a screen ends up saying an account holds three reports while the panel
+   * under it shows one.
+   */
+  const [mt5Reports, setMt5Reports] = useState(null);
+  const [mt5Error, setMt5Error] = useState(null);
+  useEffect(() => {
+    let live = true;
+    db.loadMt5Reports?.()
+      .then((rows) => { if (live) setMt5Reports(rows.map(fromStoredMt5)); })
+      .catch((e) => {
+        if (!live) return;
+        setMt5Reports([]);
+        setMt5Error(e.code === "NO_TABLE"
+          ? ["warn", "MT5 reports can't be kept yet: the table hasn't been added to the database (supabase/migrations/0015_mt5_reports.sql). What you open now is shown but not kept."]
+          : ["bad", `Reports couldn't be loaded: ${e.message}`]);
+      });
+    return () => { live = false; };
+  }, []);
+
+  // Absent until the OKX work ships; the index reads zero rather than breaking.
+  const [okxReadings, setOkxReadings] = useState(0);
+  useEffect(() => {
+    let live = true;
+    db.loadOkxSnapshots?.().then((r) => { if (live) setOkxReadings((r || []).length); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   const feeds = useMemo(() => (settings ? feedsFor(stmtRows, fills, settings.brokers) : {}), [stmtRows, fills, settings?.brokers]);
   const pf = useMemo(() => (settings ? portfolio(fills, settings, undefined, feeds) : null), [fills, settings, feeds]);
 
@@ -2533,7 +2565,13 @@ function Tracker({ user }) {
         {tab === "risk" && <GuardPanel pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} />}
         {tab === "scen" && <ScenarioTab pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} setScen={setScen} setMark={setMark} />}
         {tab === "fills" && <FillsTab settings={settings} setSettings={setSettings} view={view} fills={fills} addFills={addFills} reloadFills={reloadFills} setBroker={setBroker} />}
-        {tab === "statements" && <><StatementsPanel fills={fills} onChanged={reloadStatements} /><Mt5Panel settings={settings} setSettings={setSettings} reloadFills={reloadFills} /></>}
+        {tab === "statements" && <>
+          <AccountSourcesPanel settings={settings} setSettings={setSettings} stmtRows={stmtRows}
+            mt5Reports={mt5Reports ?? []} okxReadings={okxReadings} fills={fills} goSettings={() => goTab("settings")} />
+          <StatementsPanel fills={fills} onChanged={reloadStatements} />
+          <Mt5Panel settings={settings} setSettings={setSettings} reloadFills={reloadFills}
+            reports={mt5Reports} setReports={setMt5Reports} reportsError={mt5Error} />
+        </>}
         {tab === "closed" && <ClosedTab pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} />}
         {tab === "analysis" && <AnalysisTab pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} stmtRows={stmtRows} />}
         {tab === "funds" && <FundsTab pf={pf} settings={settings} setSettings={setSettings} view={view} />}
@@ -3185,8 +3223,136 @@ const LEVEL_RANK = { ok: 0, watch: 1, cut: 2, flat: 3 };
  * to. Those get their own section with the evidence beside them rather than being folded in
  * among the ones we are sure of.
  */
-function Mt5Panel({ settings, setSettings, reloadFills }) {
-  const [reports, setReports] = useState(null);     // null while loading
+/*
+ * Every account, and what feeds it.
+ *
+ * The desk runs Orient through TT, several MT5 logins and an OKX wallet at once, and each
+ * takes a completely different thing: Orient sends password-protected zips, MT5 exports an
+ * XLSX whose comments say which trades were spreads, OKX publishes no statement worth the
+ * name and is read through its API.
+ *
+ * This tab used to be one Orient uploader and one MT5 uploader with no idea which account
+ * anything belonged to. That held while there was one of each, and broke the moment there
+ * were three MT5 logins — which is how a trader ended up putting an MT5 account into the
+ * Orient slot: there was nowhere else for it to go.
+ */
+function AccountSourcesPanel({ settings, setSettings, stmtRows, mt5Reports, okxReadings, fills, goSettings }) {
+  const sources = useMemo(
+    () => accountSources({
+      brokers: settings?.brokers ?? [],
+      statements: stmtRows ?? [],
+      mt5Reports: mt5Reports ?? [],
+      okxReadings: okxReadings ?? 0,
+      fills: fills ?? [],
+    }),
+    [settings, stmtRows, mt5Reports, okxReadings, fills],
+  );
+  const askNumbers = needsAccountNumbers(sources);
+
+  const setKind = (id, kind) => {
+    setSettings({
+      ...settings,
+      brokers: (settings.brokers ?? []).map((b) => (b.id === id ? { ...b, kind } : b)),
+    });
+  };
+  const setAccountNo = (id, value) => {
+    const no = String(value ?? "").trim();
+    setSettings({
+      ...settings,
+      brokers: (settings.brokers ?? []).map((b) => (b.id === id ? { ...b, account: no } : b)),
+    });
+  };
+
+  if (!sources.length) {
+    return (
+      <section className="panel">
+        <div className="ph"><h2>Accounts<span className="dim">none yet</span></h2></div>
+        <div className="empty">
+          No accounts set up. <button className="btn ghost" onClick={goSettings}>Add one in Settings</button>,
+          then come back here to feed it.
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Accounts<span className="dim">{sources.length}, and what feeds each</span></h2>
+        <div className="actions"><button className="btn ghost" onClick={goSettings}>Add an account</button></div>
+      </div>
+
+      {askNumbers && (
+        <div className="pb" style={{ paddingBottom: 0 }}>
+          <div className="signin-err warn">
+            <b>Two Orient accounts and no numbers set.</b> Every statement counts towards both, so both
+            show the same figures. Put each account's Orient number below and they separate.
+          </div>
+        </div>
+      )}
+
+      <div className="tw">
+        <table>
+          <thead><tr>
+            <th className="txt">Account</th><th className="txt">Kind</th><th className="txt">What it takes</th>
+            <th>Loaded</th><th>Fills</th><th className="txt">Account number</th>
+          </tr></thead>
+          <tbody>
+            {sources.map((s) => {
+              const meta = kindMeta(s.kind);
+              return (
+                <tr key={s.id}>
+                  <td className="txt">{s.name}
+                    {s.currency !== "USD" && <span className="faint"> · {s.currency}</span>}</td>
+                  <td className="txt">
+                    <select className="cell" value={s.kind} onChange={(e) => setKind(s.id, e.target.value)}
+                      aria-label={`What kind of account ${s.name} is`}>
+                      {KINDS.map((k) => <option key={k.key} value={k.key}>{k.label}</option>)}
+                    </select>
+                  </td>
+                  <td className="txt faint">{meta.source}</td>
+                  <td className={s.needsStatements ? "warn" : ""}>
+                    {s.loaded ? `${s.loaded} ${s.unit}` : <span className="faint">none</span>}
+                  </td>
+                  <td>{s.fills ? s.fills.toLocaleString() : <span className="faint">—</span>}</td>
+                  <td className="txt">
+                    {/*
+                      * Only where it decides something. An MT5 account carries its login in its
+                      * id and an OKX wallet has one set of readings, so asking there would be a
+                      * box that changes nothing — and a box that changes nothing is one somebody
+                      * fills in wrongly and then trusts.
+                      */}
+                    {s.kind === "orient"
+                      ? <input className="in cell" style={{ maxWidth: 160 }} defaultValue={(settings.brokers.find((b) => b.id === s.id)?.account) ?? ""}
+                          placeholder={s.ambiguous ? "set it" : "all statements"}
+                          onBlur={(e) => setAccountNo(s.id, e.target.value)}
+                          aria-label={`Orient account number for ${s.name}`} />
+                      : s.kind === "mt5" && s.login ? <span className="faint">{s.login}</span>
+                      : <span className="faint">—</span>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="pb" style={{ paddingTop: 9 }}>
+        <p className="faint" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+          {sources.some((s) => s.needsStatements) && (
+            <><b className="warn">An account in amber has trades but no statements.</b> Its figures come from
+            fills alone until you feed it.<br /></>
+          )}
+          <b>Orient</b> — {kindMeta("orient").note} Upload below.{" "}
+          <b>MT5</b> — {kindMeta("mt5").note} An account is created for each login the first time you upload its report.{" "}
+          <b>OKX</b> — {kindMeta("okx").note} Readings are taken on the Risk tab.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+function Mt5Panel({ settings, setSettings, reloadFills, reports, setReports, reportsError }) {
   const [pick, setPick] = useState(0);
   const [state, setState] = useState(null);         // [tone, text]
   const [busy, setBusy] = useState(false);
@@ -3196,15 +3362,9 @@ function Mt5Panel({ settings, setSettings, reloadFills }) {
 
   const NO_TABLE = "MT5 reports can't be kept yet: the table hasn't been added to the database (supabase/migrations/0015_mt5_reports.sql). What you open now is shown but not kept.";
 
-  const load = useCallback(() => {
-    db.loadMt5Reports?.()
-      .then((rows) => setReports(rows.map(fromStoredMt5)))
-      .catch((e) => {
-        setReports([]);
-        setState(e.code === "NO_TABLE" ? ["warn", NO_TABLE] : ["bad", `Reports couldn't be loaded: ${e.message}`]);
-      });
-  }, []);
-  useEffect(() => { load(); }, [load]);
+  // Loaded once, above, and shared with the account index — two readers of one list cannot
+  // disagree about how many reports an account holds.
+  useEffect(() => { if (reportsError) setState(reportsError); }, [reportsError]);
 
   /*
    * The MT5 account's OWN settings, not a copy of them.
@@ -3286,7 +3446,7 @@ function Mt5Panel({ settings, setSettings, reloadFills }) {
     const bk = computeBook(rows, sizeFn, () => "fifo");
     const booked = Math.round(bk.realized.reduce((t, x) => t + x.pnl, 0) * 100) / 100;
     return { stated: Math.round(stated * 100) / 100, booked, agrees: Math.abs(booked - stated) < 0.01 };
-  }, [reports, specs, broker]);
+  }, [reports, specs, leverage]);
 
   /*
    * One writer for every field on an instrument, so the three cannot drift apart.
