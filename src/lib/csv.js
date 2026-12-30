@@ -35,9 +35,46 @@ async function rowsFromSpreadsheet(file) {
   // looking the way they do in the CSV and go through the same parsing.
   for (const name of wb.SheetNames) {
     const aoa = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: "" });
+
+    /*
+     * AN MT5 TRADE HISTORY REPORT IS NOT A FILLS FILE.
+     *
+     * It will parse as one — the Deals table has every column this importer needs — and the
+     * result is individual orders with the Comment column thrown away. That comment is the
+     * ONLY thing in the file saying which trades were spreads, so the obvious door is also
+     * the lossy one.
+     *
+     * Worse, the Statements tab now reads the same file into BOTH the spreads view and the
+     * book, keyed on the MT5 ticket. A trader who used both doors ended up with one
+     * December's trades in the database twice under two broker accounts, with a P&L to
+     * match. Refusing here, and saying where to go, is what stops that happening again.
+     */
+    if (isMt5HistoryReport(aoa)) {
+      throw Object.assign(
+        new Error("this is an MT5 Trade History Report. Upload it on the Statements tab instead — that reads the spread tags this importer would throw away, and puts the trades in your book at the same time."),
+        { code: "MT5_REPORT" },
+      );
+    }
+
     if (aoa.some((r) => r.filter(Boolean).length > 1)) return aoa;   // first sheet with real rows
   }
   throw new Error("that workbook has no rows in it");
+}
+
+/**
+ * Is this an MT5 history report rather than a table of fills?
+ *
+ * Deliberately narrow: the title MT5 prints at the top, plus an Orders section, which is
+ * where the spread tags live. A file with only a Deals table is still importable here — it
+ * carries no tags to lose.
+ */
+export function isMt5HistoryReport(rows) {
+  const head = (rows || []).slice(0, 4).map((r) => (r || []).join(" ")).join(" ").toLowerCase();
+  if (!head.includes("trade history report")) return false;
+  return (rows || []).some((r) => {
+    const only = (r || []).map((c) => String(c ?? "").trim()).filter(Boolean);
+    return only.length === 1 && only[0].toLowerCase() === "orders";
+  });
 }
 
 // Rows copied straight out of a grid (TT's Fills, Excel, Google Sheets) arrive tab-separated on the

@@ -30,7 +30,7 @@ import { reconstructionDays, buildSeries, snapshotRows, mergeSnapshot, endOfDay,
 import { FIELDS, parseCsvFile, parsePastedText, mappingFor, rowsToFills, classifyFills, estimateSizes, ORIENT_TEMPLATE_CSV, MT5_TEMPLATE_CSV } from "./lib/csv.js";
 import { defaultSize, sizeOf } from "./lib/contracts.js";
 import { spreadsAcross, summarise as mt5Summarise, legMargin, spreadMargin, peakMargin, instrumentsIn } from "./lib/mt5Spreads.js";
-import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf } from "./lib/mt5Report.js";
+import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf, fillsFromMt5Report, statedProfit } from "./lib/mt5Report.js";
 import { summaryRows, monthsIn } from "./lib/cumulative.js";
 
 // ---------- defaults ----------
@@ -2533,7 +2533,7 @@ function Tracker({ user }) {
         {tab === "risk" && <GuardPanel pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} />}
         {tab === "scen" && <ScenarioTab pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} setScen={setScen} setMark={setMark} />}
         {tab === "fills" && <FillsTab settings={settings} setSettings={setSettings} view={view} fills={fills} addFills={addFills} reloadFills={reloadFills} setBroker={setBroker} />}
-        {tab === "statements" && <><StatementsPanel fills={fills} onChanged={reloadStatements} /><Mt5Panel settings={settings} setSettings={setSettings} /></>}
+        {tab === "statements" && <><StatementsPanel fills={fills} onChanged={reloadStatements} /><Mt5Panel settings={settings} setSettings={setSettings} reloadFills={reloadFills} /></>}
         {tab === "closed" && <ClosedTab pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} />}
         {tab === "analysis" && <AnalysisTab pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} stmtRows={stmtRows} />}
         {tab === "funds" && <FundsTab pf={pf} settings={settings} setSettings={setSettings} view={view} />}
@@ -3185,7 +3185,7 @@ const LEVEL_RANK = { ok: 0, watch: 1, cut: 2, flat: 3 };
  * to. Those get their own section with the evidence beside them rather than being folded in
  * among the ones we are sure of.
  */
-function Mt5Panel({ settings, setSettings }) {
+function Mt5Panel({ settings, setSettings, reloadFills }) {
   const [reports, setReports] = useState(null);     // null while loading
   const [pick, setPick] = useState(0);
   const [state, setState] = useState(null);         // [tone, text]
@@ -3239,6 +3239,30 @@ function Mt5Panel({ settings, setSettings }) {
   const crossing = found ? found.settled.filter((x) => x.crossAccount).length : 0;
 
   /*
+   * WHAT THE REPORT SAYS IT MADE, AGAINST WHAT THE BOOK MAKES OF IT.
+   *
+   * The report states a profit per position. The book works one out from the prices and the
+   * contract size. The two agreeing is a check on the size; the two disagreeing is the
+   * loudest signal available that it is wrong — a size out by a factor of ten gives a P&L
+   * out by a factor of ten with every price on the screen still correct, and nobody catches
+   * that by reading. So it is checked on screen rather than left to be discovered in a
+   * month's figures.
+   */
+  const tie = useMemo(() => {
+    if (!reports?.length) return null;
+    const rows = reports.flatMap((r) => fillsFromMt5Report(r.report, { brokerId: broker?.id || "mt5" }));
+    if (!rows.length) return null;
+    const stated = reports.reduce((t, r) => t + statedProfit(r.report), 0);
+    const sizeFn = (b, product) => Number(specs?.[product]?.size) || 0;
+    // Every size has to be set, or the book falls back to a default and the comparison
+    // would report a disagreement that is really a missing setting.
+    if (rows.some((f) => !sizeFn(null, f.product))) return { unknown: true };
+    const bk = computeBook(rows, sizeFn, () => "fifo");
+    const booked = Math.round(bk.realized.reduce((t, x) => t + x.pnl, 0) * 100) / 100;
+    return { stated: Math.round(stated * 100) / 100, booked, agrees: Math.abs(booked - stated) < 0.01 };
+  }, [reports, specs, broker]);
+
+  /*
    * One writer for every field on an instrument, so the three cannot drift apart.
    *
    * `size` is units per lot. `margin` is a fixed margin per lot the broker has told the
@@ -3286,8 +3310,31 @@ function Mt5Panel({ settings, setSettings }) {
     if (fresh.length) { setReports([...fresh, ...(reports ?? [])]); setPick(0); }
     try {
       if (fresh.length) await db.saveMt5Reports(fresh.map(toStoredMt5));
+
+      /*
+       * ONE UPLOAD, BOTH STORES.
+       *
+       * The sheet above is what the spread pairing reads. These fills are what the book,
+       * the P&L and the cumulative table read. Keeping them in step used to be the
+       * trader's job — drop the same file on Statements for spreads and on Fills for
+       * P&L — and doing it once gave half an answer with nothing saying which half.
+       *
+       * The refs are built from the account and the MT5 ticket, so a report opened twice
+       * adds nothing: the importer recognises its own rows.
+       */
+      let booked = 0;
+      if (fresh.length) {
+        const rows = fresh.flatMap((r) => fillsFromMt5Report(r.report, { brokerId: broker?.id || "mt5" }));
+        if (rows.length) {
+          const res = await db.addFills(rows);
+          booked = res?.added ?? 0;
+          if (booked) await reloadFills?.();
+        }
+      }
+
       setState(["ok", [
         fresh.length ? `${fresh.length} report${fresh.length === 1 ? "" : "s"} opened and kept` : null,
+        booked ? `${booked} fills added to the book` : fresh.length ? "no new fills — already in the book" : null,
         repeats ? `${repeats} already here` : null, ...problems,
       ].filter(Boolean).join(" · ")]);
     } catch (e) {
@@ -3399,6 +3446,25 @@ function Mt5Panel({ settings, setSettings }) {
             * this desk the two have different signs, so showing only the first would be true
             * and misleading at the same time.
             */}
+          {tie && !tie.unknown && !tie.agrees && (
+            <div className="pb" style={{ paddingTop: 10, paddingBottom: 0 }}>
+              <div className="signin-err warn">
+                <b>The book and the report disagree.</b> These reports state{" "}
+                {hidden ? "•••" : cents(tie.stated)} of profit; worked out from the prices and the
+                contract sizes set below, the same trades come to {hidden ? "•••" : cents(tie.booked)}.
+                That is almost always a contract size — check <b>units per lot</b> below against what
+                the broker says a lot is.
+              </div>
+            </div>
+          )}
+          {tie && !tie.unknown && tie.agrees && (
+            <div className="pb" style={{ paddingTop: 10, paddingBottom: 0 }}>
+              <p className="faint" style={{ margin: 0, fontSize: 11.5 }}>
+                The book makes {hidden ? "•••" : cents(tie.booked)} of these trades, which is what the
+                report states — so the contract sizes are right.
+              </p>
+            </div>
+          )}
           {funds && funds.credit > 0 && (
             <div className="pb" style={{ paddingTop: 10, paddingBottom: 0 }}>
               <p className="faint" style={{ margin: 0, fontSize: 11.5 }}>
@@ -4275,7 +4341,13 @@ function FillsTab({ settings, setSettings, view, fills, addFills, reloadFills, s
       // Only when asked, and only when the regexes have not already found a saved layout.
       if (aiHelp) await askForMapping(headers, rows);
     }
-    catch (err) { setResult(["bad", `Couldn't read the file: ${err.message}`]); }
+    catch (err) {
+      // A redirected MT5 report is not a failure to read the file: the file is fine and
+      // there is a better door for it. Saying "couldn't read it" would send somebody
+      // looking for a problem with their export.
+      setResult([err.code === "MT5_REPORT" ? "warn" : "bad",
+                 err.code === "MT5_REPORT" ? err.message : `Couldn't read the file: ${err.message}`]);
+    }
   };
   // Rows pasted from the TT Fills grid go through exactly the same reader as a file.
   const loadPasted = () => {

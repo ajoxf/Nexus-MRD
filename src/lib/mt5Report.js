@@ -290,3 +290,104 @@ export const fromStoredMt5 = (row) => ({
   sheet: row.sheet ?? [],
   report: parseMt5Report(row.sheet ?? []),
 });
+
+/* ------------------------------------------------ one upload, both stores
+
+ * The fills a report's closed positions imply.
+ *
+ * ---------------------------------------------------------------------------
+ * WHY THIS EXISTS
+ * ---------------------------------------------------------------------------
+ * Nexus kept MT5 data in two places that did not know about each other. The
+ * spreads panel read uploaded REPORTS; the book, the P&L and the cumulative
+ * table read FILLS. So the same .xlsx had to be dropped in twice — once on
+ * Statements to get spreads, once on Fills to get P&L — and a trader who did
+ * it once got half an answer with nothing on screen saying which half.
+ *
+ * Worse, the Fills importer discards the Comment column, which is the only
+ * thing in an MT5 report that says which trades were spreads. So the obvious
+ * door was also the lossy one.
+ *
+ * One upload now writes both: the sheet is kept for pairing, and these fills
+ * go to the book. The report stays the source of truth — these are derived
+ * from it and can be derived again.
+ *
+ * Each closed position becomes TWO fills, an open and a close, because that
+ * is what a position is and it is what the book matches against. The ticket
+ * rides along in `position`, so the book pairs the close to its own open
+ * rather than against a running average.
+ *
+ * `ref` is built from the account and the ticket, NOT from a line number or
+ * a timestamp. The same report uploaded twice therefore produces the same
+ * refs and the importer keeps one copy — which is exactly the duplication
+ * that put one December's trades into this database twice.
+ */
+export function fillsFromMt5Report(report, { brokerId = "mt5" } = {}) {
+  const account = String(report?.account ?? "").trim();
+  const out = [];
+
+  for (const p of report?.positions ?? []) {
+    const ticket = String(p?.id ?? "").trim();
+    const side = String(p?.side ?? "").trim().toLowerCase();
+    const qty = Number(p?.volume);
+    if (!ticket || !(qty > 0) || (side !== "buy" && side !== "sell")) continue;
+
+    const openTs = mt5TimeIso(p.openedAt);
+    const closeTs = mt5TimeIso(p.closedAt);
+    if (!openTs) continue;
+
+    const opened = side === "buy" ? "Buy" : "Sell";
+    const closed = side === "buy" ? "Sell" : "Buy";
+    const key = `mt5|${account || "?"}|${ticket}`;
+
+    out.push({
+      ts: openTs, broker: brokerId, product: String(p.symbol ?? "").trim(),
+      side: opened, qty, price: Number(p.openPrice), fee: 0,
+      ref: `${key}|open`, account: account || null, position: ticket,
+      source: "mt5-report", order_id: ticket, is_leg: false,
+    });
+
+    /*
+     * A position with no closing time is still open. Its entry is a real fill and belongs
+     * in the book; inventing a close for it would book a profit that has not happened.
+     */
+    if (!closeTs || !Number.isFinite(Number(p.closePrice))) continue;
+
+    /*
+     * Commission and swap go on the CLOSE, once.
+     *
+     * Splitting them across the two fills, or putting them on both, would double what the
+     * trade cost — and the book reads fees straight into realised P&L, so it would show up
+     * as a worse month rather than as a bug.
+     */
+    out.push({
+      ts: closeTs, broker: brokerId, product: String(p.symbol ?? "").trim(),
+      side: closed, qty, price: Number(p.closePrice),
+      fee: Number((Number(p.commission || 0) + Number(p.swap || 0)).toFixed(6)),
+      ref: `${key}|close`, account: account || null, position: ticket,
+      source: "mt5-report", order_id: ticket, is_leg: false,
+    });
+  }
+  return out;
+}
+
+/** MT5's dotted stamp as an ISO string, or null. */
+function mt5TimeIso(value) {
+  const m = /^(\d{4})\.(\d{2})\.(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(String(value ?? "").trim());
+  if (!m) return null;
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0))).toISOString();
+}
+
+/**
+ * What the report says it made, against what the book makes of these fills.
+ *
+ * The report states a profit per position. The book works one out from the prices and the
+ * contract size — so the two agreeing is a check on the contract size, and the two
+ * DISAGREEING is the loudest possible signal that it is wrong. A size out by a factor of ten
+ * produces a P&L out by a factor of ten with every price on screen still correct, which is
+ * the kind of error nobody spots by reading.
+ */
+export function statedProfit(report) {
+  return Math.round((report?.positions ?? [])
+    .reduce((t, p) => t + Number(p.profit || 0) + Number(p.commission || 0) + Number(p.swap || 0), 0) * 100) / 100;
+}
