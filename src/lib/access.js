@@ -16,6 +16,16 @@
 const LIVE = ["trialing", "active", "past_due"];
 
 /*
+ * `trialing` stays in that list although nothing grants a trial any more.
+ *
+ * Free trials were withdrawn: there is no button and no endpoint, and the only way in is a
+ * subscription, a code or a hand-granted row. But the status is still writable from the
+ * admin screen, and Stripe will send it on any plan configured with a trial period. A row
+ * carrying it has to keep meaning "has access" — dropping it from here would lock out
+ * whoever was granted one, silently, on the day it was removed.
+ */
+
+/*
  * `past_due` is deliberately in that list.
  *
  * It means a payment failed and nobody has been cut off yet. Locking somebody out of their
@@ -46,19 +56,6 @@ export function accessState(sub, now = new Date()) {
 export const hasAccess = (sub, now = new Date()) =>
   ["trialing", "active"].includes(accessState(sub, now));
 
-/**
- * May this account start a free trial?
- *
- * Judged on whether one has EVER been started, not on whether one is running. An expired
- * trial still counts, or the same account renews a free fortnight every month by waiting.
- * Somebody who has paid is refused too, and that reads correctly: they do not need one.
- */
-export function canStartTrial(sub) {
-  if (!sub) return true;
-  if (sub.trial_started_at) return false;
-  return ["none", "canceled"].includes(sub.status ?? "none");
-}
-
 /** Whole days left, rounded up, or null where nothing is running out. */
 export function daysLeft(sub, now = new Date()) {
   if (!sub?.current_period_end) return null;
@@ -71,7 +68,7 @@ export function daysLeft(sub, now = new Date()) {
 export const LOCKED_COPY = {
   none: {
     title: "Your desk is ready",
-    body: "This account has no subscription on it yet. Start a free trial and import your first fills — nothing is charged and there is nothing to cancel.",
+    body: "This account has no subscription on it yet. Subscribe below, or redeem a code if you were sent one. Nothing is charged until you choose to.",
   },
   trial_over: {
     title: "Your trial has ended",

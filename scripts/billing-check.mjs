@@ -19,7 +19,7 @@ eq('and past_due KEEPS ACCESS while Stripe retries',
              new Date('2026-09-13T12:00:00Z')), true);
 eq('but unpaid — retries exhausted — does not', statusFromStripe('unpaid'), 'canceled');
 
-// Never had it vs had it and lost it. Only one of those may be offered a trial.
+// Never had it vs had it and lost it. Those read differently to the person on the Locked screen.
 eq('an incomplete first payment is nothing, not cancelled', statusFromStripe('incomplete'), 'none');
 eq('and an expired one too', statusFromStripe('incomplete_expired'), 'none');
 eq('a paused subscription stops access', statusFromStripe('paused'), 'canceled');
