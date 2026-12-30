@@ -30,6 +30,8 @@ import { authErrorCopy } from "./lib/auth-errors.js";
 import { reconstructionDays, buildSeries, snapshotRows, mergeSnapshot, endOfDay, dayKey, METRICS, valueOf, realizedByDay, winLossByDay, tradedByDay, dayProducts, dailyRows, dailyCsv } from "./lib/history.js";
 import { FIELDS, parseCsvFile, parsePastedText, mappingFor, rowsToFills, classifyFills, estimateSizes, ORIENT_TEMPLATE_CSV, MT5_TEMPLATE_CSV } from "./lib/csv.js";
 import { defaultSize, sizeOf } from "./lib/contracts.js";
+import { spreadsFrom, summarise as mt5Summarise, legMargin, spreadMargin, peakMargin, instrumentsIn } from "./lib/mt5Spreads.js";
+import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf } from "./lib/mt5Report.js";
 
 // ---------- defaults ----------
 const ORIENT_PRODUCTS = {
@@ -2531,7 +2533,7 @@ function Tracker({ user }) {
         {tab === "risk" && <><GuardPanel pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} /><OkxMarginPanel settings={settings} /></>}
         {tab === "scen" && <ScenarioTab pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} setScen={setScen} setMark={setMark} />}
         {tab === "fills" && <FillsTab settings={settings} setSettings={setSettings} view={view} fills={fills} addFills={addFills} reloadFills={reloadFills} setBroker={setBroker} />}
-        {tab === "statements" && <StatementsPanel fills={fills} onChanged={reloadStatements} />}
+        {tab === "statements" && <><StatementsPanel fills={fills} onChanged={reloadStatements} /><Mt5Panel settings={settings} setSettings={setSettings} /></>}
         {tab === "closed" && <ClosedTab pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} />}
         {tab === "analysis" && <AnalysisTab pf={pf} settings={settings} setSettings={setSettings} view={view} fills={fills} stmtRows={stmtRows} />}
         {tab === "funds" && <FundsTab pf={pf} settings={settings} setSettings={setSettings} view={view} />}
@@ -3199,6 +3201,382 @@ function OkxMarginPanel({ settings }) {
               <br /><b>A blank is not a zero.</b> OKX returns an empty figure for anything that does not
               apply to the account, and "not stated" means exactly that — never nothing committed.
             </div>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/*
+ * MT5 spreads: which trades were spreads, and which readings are a guess.
+ *
+ * An MT5 report has no spread column. What it has is the Comment the placing system wrote on
+ * each opening order, and that only settles a spread when it was crossed at market. A spread
+ * that started as a resting limit carries two unrelated ids — the quoting leg a LADDER, the
+ * leg crossed to cover it a fresh HEDGE — so no amount of reading pairs them and a person has
+ * to. Those get their own section with the evidence beside them rather than being folded in
+ * among the ones we are sure of.
+ */
+function Mt5Panel({ settings, setSettings }) {
+  const [reports, setReports] = useState(null);     // null while loading
+  const [pick, setPick] = useState(0);
+  const [state, setState] = useState(null);         // [tone, text]
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(null);           // key of the expanded spread
+  const fileRef = useRef(null);
+  const hidden = Boolean(settings?.prefs?.hideFigures);
+
+  const NO_TABLE = "MT5 reports can't be kept yet: the table hasn't been added to the database (supabase/migrations/0015_mt5_reports.sql). What you open now is shown but not kept.";
+
+  const load = useCallback(() => {
+    db.loadMt5Reports?.()
+      .then((rows) => setReports(rows.map(fromStoredMt5)))
+      .catch((e) => {
+        setReports([]);
+        setState(e.code === "NO_TABLE" ? ["warn", NO_TABLE] : ["bad", `Reports couldn't be loaded: ${e.message}`]);
+      });
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  /*
+   * The MT5 account's OWN settings, not a copy of them.
+   *
+   * Contract sizes and leverage already live on the broker, where the scenario engine and the
+   * guardrails read them. A second set kept for this screen would drift from the first, and
+   * the two would disagree about what a position is worth on the day that mattered.
+   */
+  const brokerIx = (settings?.brokers ?? []).findIndex((b) => b.id === "mt5");
+  const broker = brokerIx >= 0 ? settings.brokers[brokerIx] : null;
+  const sizes = useMemo(() => {
+    const out = {};
+    for (const [sym, spec] of Object.entries(broker?.products ?? {})) {
+      const n = Number(spec?.size);
+      if (Number.isFinite(n) && n > 0) out[sym] = n;
+    }
+    return out;
+  }, [broker]);
+  const leverage = Number(broker?.leverage) || null;
+  const opts = useMemo(() => ({ sizes, leverage }), [sizes, leverage]);
+
+  const current = reports?.[pick] ?? reports?.[0] ?? null;
+  const found = useMemo(() => (current ? spreadsFrom(current.report) : null), [current]);
+  const sum = useMemo(() => (found ? mt5Summarise(found) : null), [found]);
+  const funds = current ? fundsOf(current.report) : null;
+  const instruments = useMemo(() => (found ? instrumentsIn(found, sizes) : []), [found, sizes]);
+  const unset = instruments.filter((i) => i.units === null);
+  const peak = useMemo(() => (found ? peakMargin(found.settled, opts) : null), [found, opts]);
+
+  const setSize = (symbol, value) => {
+    if (brokerIx < 0) return;
+    const n = Number(String(value).replace(/[\s,]/g, ""));
+    setSettings({
+      ...settings,
+      brokers: settings.brokers.map((b, i) => (i !== brokerIx ? b : {
+        ...b,
+        products: {
+          ...(b.products ?? {}),
+          [symbol]: { ...(b.products?.[symbol] ?? { margin: "", lev: "", note: "" }), size: Number.isFinite(n) && n > 0 ? n : "" },
+        },
+      })),
+    });
+  };
+  const setLeverage = (value) => {
+    if (brokerIx < 0) return;
+    const n = Number(value);
+    setSettings({ ...settings, brokers: settings.brokers.map((b, i) => (i !== brokerIx ? b : { ...b, leverage: Number.isFinite(n) && n > 0 ? n : b.leverage })) });
+  };
+
+  const upload = async (files) => {
+    if (!files?.length) return;
+    setBusy(true); setState(null);
+    const opened = [], problems = [];
+    for (const f of files) {
+      try { opened.push(await openMt5File(f)); }
+      catch (e) { problems.push(e.code === "NOT_MT5" ? e.message : `${f.name}: ${e.message}`); }
+    }
+    if (!opened.length) { setState(["bad", problems.join(" · ") || "Nothing could be opened."]); setBusy(false); return; }
+
+    // The same export opened twice is one report. Counted against what is already on screen,
+    // so the message below says what actually happened rather than what was dropped in.
+    const have = new Set((reports ?? []).map((r) => r.checksum));
+    const fresh = opened.filter((r) => !have.has(r.checksum));
+    const repeats = opened.length - fresh.length;
+    if (fresh.length) { setReports([...fresh, ...(reports ?? [])]); setPick(0); }
+    try {
+      if (fresh.length) await db.saveMt5Reports(fresh.map(toStoredMt5));
+      setState(["ok", [
+        fresh.length ? `${fresh.length} report${fresh.length === 1 ? "" : "s"} opened and kept` : null,
+        repeats ? `${repeats} already here` : null, ...problems,
+      ].filter(Boolean).join(" · ")]);
+    } catch (e) {
+      // Opened but not kept is not a failure to read: the report is on screen either way, and
+      // the message has to say which of the two went wrong.
+      setState([e.code === "NO_TABLE" || e.code === "NO_ROOM" ? "warn" : "bad",
+                e.code === "NO_TABLE" ? NO_TABLE : `Opened, but not kept: ${e.message}`]);
+    }
+    setBusy(false);
+    if (fileRef.current) fileRef.current.value = "";
+  };
+
+  const remove = async (r) => {
+    const typed = window.prompt(`Delete ${r.fileName} from RAMP?\n\nYour own copy of the file is not affected.\n\nType DELETE to confirm.`);
+    if (typed === null) return;
+    if (typed.trim() !== "DELETE") { setState(["warn", "Not deleted — type DELETE to confirm."]); return; }
+    try { await db.deleteMt5Report(r.checksum); }
+    catch (e) { if (e.code !== "NO_TABLE") { setState(["bad", `Couldn't delete it: ${e.message}`]); return; } }
+    setReports((list) => list.filter((x) => x.checksum !== r.checksum));
+    setPick(0);
+  };
+
+  const cents = (v) => (v === null || v === undefined || !isFinite(v) ? "—" : (v < 0 ? "-" : "") + "$" + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const show = (v) => (hidden ? "•••" : cents(v));
+  const lots = (v) => (v === null || v === undefined ? "—" : Number(v).toFixed(2));
+  const px = (v) => (v === null || v === undefined ? "—" : Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 3 }));
+  const when = (sec) => (sec === null || sec === undefined ? "—"
+    : new Date(sec * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" }));
+  const pc = (v) => (v > 0 ? "ok" : v < 0 ? "bad" : "");
+  const nameOf = (s) => s.legs.map((l) => l.symbol).join(" / ");
+
+  if (reports === null) return null;
+
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>MT5 spreads<span className="dim">read from the comment on each opening order</span></h2>
+        <div className="actions">
+          <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls" multiple hidden
+            onChange={(e) => upload([...(e.target.files || [])])} />
+          <button className="btn ghost" disabled={busy} onClick={() => fileRef.current?.click()}>
+            {busy ? "Opening…" : "Upload an MT5 report"}
+          </button>
+        </div>
+      </div>
+
+      {/*
+        * A success is not a warning.
+        *
+        * The error box is amber or red, and putting "1 report opened and kept" inside it
+        * tells a trader something went wrong with the thing that just went right. Only the
+        * two failure tones get the box; a plain confirmation is plain text.
+        */}
+      {state && <div className="pb" style={{ paddingBottom: 0 }}>
+        {state[0] === "ok"
+          ? <p className="dim" style={{ margin: 0, fontSize: 12 }}>{state[1]}</p>
+          : <div className={`signin-err ${state[0] === "bad" ? "" : "warn"}`}>{state[1]}</div>}
+      </div>}
+
+      {!reports.length || !current ? (
+        <div className="empty">
+          No MT5 reports yet. In MetaTrader 5: <b>View → Toolbox → History</b>, right-click,
+          then <b>Report → XLSX</b>. Upload the file here. It has to include the <b>Orders</b>
+          section — that is where the spread tags are.
+        </div>
+      ) : (
+        <>
+          <div className="pb" style={{ paddingBottom: 0, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <select className="cell" style={{ minWidth: 320, maxWidth: "100%" }} value={pick}
+              onChange={(e) => setPick(Number(e.target.value))} aria-label="Which report">
+              {reports.map((r, i) => (
+                <option key={r.checksum} value={i}>
+                  {r.report.broker || "MT5"} · {r.report.account || r.fileName} · {r.report.from} – {r.report.to}
+                </option>
+              ))}
+            </select>
+            <button className="linklike" onClick={() => remove(current)}>Delete this report</button>
+          </div>
+
+          <div className="strip">
+            <div className="kpi"><label>Spreads</label><b>{found.settled.length}</b>
+              <span className="faint" style={{ fontSize: 11 }}>
+                {found.settled.length * 2} legs{found.half.length ? `, ${found.half.length} unpaired` : ", none unpaired"}
+              </span></div>
+            <div className="kpi"><label>Net P&amp;L</label><b className={pc(sum.net)}>{show(sum.net)}</b>
+              <span className="faint" style={{ fontSize: 11 }}>every leg in this report</span></div>
+            <div className="kpi"><label>Peak margin</label>
+              <b>{unset.length ? <span className="faint">set sizes</span> : show(peak.peak)}</b>
+              <span className="faint" style={{ fontSize: 11 }}>{leverage ? `at ${leverage}× on notional` : "no leverage set"}</span></div>
+            <div className="kpi"><label>To confirm</label>
+              <b className={found.candidate.length ? "warn" : ""}>{found.candidate.length}</b>
+              <span className="faint" style={{ fontSize: 11 }}>
+                {found.candidate.length ? "not tagged as pairs" : "every leg carried a tag"}
+              </span></div>
+          </div>
+
+          {/*
+            * Equity and own funds, side by side.
+            *
+            * MT5 counts the broker's credit facility inside Equity. That is right for margin —
+            * the broker holds margin against it — and wrong for "what is actually ours". On
+            * this desk the two have different signs, so showing only the first would be true
+            * and misleading at the same time.
+            */}
+          {funds && funds.credit > 0 && (
+            <div className="pb" style={{ paddingTop: 10, paddingBottom: 0 }}>
+              <p className="faint" style={{ margin: 0, fontSize: 11.5 }}>
+                Equity {show(funds.equity)} includes a credit facility of {show(funds.credit)}.
+                Own funds: <b className={pc(funds.ownFunds)}>{show(funds.ownFunds)}</b>.
+              </p>
+            </div>
+          )}
+
+          <div className="tw">
+            <table>
+              <thead><tr>
+                <th className="txt">Opened</th><th className="txt">Spread</th><th>Lots</th><th className="txt">Closed</th>
+                <th>Notional</th><th>Margin</th><th>Net P&amp;L</th><th className="txt">Pairing</th>
+              </tr></thead>
+              <tbody>
+                {found.settled.map((s) => {
+                  const m = spreadMargin(s, opts);
+                  const isOpen = open === s.key;
+                  return (
+                    <React.Fragment key={s.key}>
+                      <tr>
+                        <td className="txt"><button className="linklike" onClick={() => setOpen(isOpen ? null : s.key)}>
+                          {isOpen ? "▾" : "▸"} {when(s.openedAt)}</button></td>
+                        <td className="txt">{nameOf(s)}</td>
+                        <td>{lots(s.legs[0].volume)}</td>
+                        <td className="txt faint">{when(s.closedAt)}</td>
+                        <td>{m.notional === null ? <span className="faint">—</span> : show(m.notional)}</td>
+                        <td>{m.margin === null ? <span className="faint">{m.missing[0] ?? "—"}</span> : show(m.margin)}</td>
+                        <td className={pc(s.net)}><b>{show(s.net)}</b></td>
+                        <td className="txt"><span className="pill ok">paired</span></td>
+                      </tr>
+                      {isOpen && (
+                        <tr><td colSpan={8} style={{ background: "var(--panel2)" }}>
+                          <table style={{ width: "100%" }}>
+                            <thead><tr>
+                              <th className="txt">Leg</th><th className="txt">Side</th><th>Lots</th><th>Open</th>
+                              <th>Close</th><th>Notional</th><th>Margin</th><th>P&amp;L</th>
+                            </tr></thead>
+                            <tbody>
+                              {s.legs.map((l) => {
+                                const lm = legMargin(l, opts);
+                                return (
+                                  <tr key={l.id}>
+                                    <td className="txt"><span className="legtag">{l.leg}</span> {l.symbol}</td>
+                                    <td className="txt"><span className={`pill ${l.side === "buy" ? "ok" : "bad"}`}>{l.side}</span></td>
+                                    <td>{lots(l.volume)}</td>
+                                    <td>{px(l.openPrice)}</td>
+                                    <td>{px(l.closePrice)}</td>
+                                    <td>{lm.notional === null ? <span className="faint">—</span> : show(lm.notional)}</td>
+                                    <td>{lm.margin === null ? <span className="faint">—</span> : show(lm.margin)}</td>
+                                    <td className={pc(l.net)}>{show(l.net)}</td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                          <p className="faint" style={{ margin: "7px 0 2px", fontSize: 11 }}>
+                            Paired by the comment MT5 carries on both opening orders:{" "}
+                            <code>{s.key}:A</code> and <code>{s.key}:B</code>.
+                          </p>
+                        </td></tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+              <tfoot><tr>
+                <td className="txt">{found.settled.length} spread{found.settled.length === 1 ? "" : "s"}</td>
+                <td colSpan={5}></td>
+                <td className={pc(sum.netSettled)}><b>{show(sum.netSettled)}</b></td>
+                <td></td>
+              </tr></tfoot>
+            </table>
+          </div>
+
+          {found.candidate.length > 0 && (
+            <div className="pb">
+              <h3 style={{ margin: "2px 0 7px", fontSize: 13 }}>Confirm these with the dealer</h3>
+              <p className="faint" style={{ marginTop: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+                A spread crossed at market stamps both legs with one id. A spread that started as a
+                resting limit does not — the quoting leg rests under a <code>LADDER…</code> and the leg
+                crossed to cover it is sent under a fresh, unrelated <code>HEDGE…</code>. Nothing in the
+                report links them, so these are <b>not</b> counted as spreads above.
+              </p>
+              <div className="tw"><table>
+                <thead><tr><th className="txt">Opened</th><th className="txt">Looks like</th><th>Gap</th>
+                  <th>Net if paired</th><th className="txt">Evidence</th></tr></thead>
+                <tbody>
+                  {found.candidate.map((s) => (
+                    <tr key={s.key}>
+                      <td className="txt">{when(s.openedAt)}</td>
+                      <td className="txt">{nameOf(s)}</td>
+                      <td>{s.apartSec}s</td>
+                      <td className={pc(s.net)}>{show(s.net)}</td>
+                      <td className="txt faint">{s.legs.map((l) => l.tag).join(" + ")}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            </div>
+          )}
+
+          {found.half.length > 0 && (
+            <div className="pb">
+              <h3 style={{ margin: "2px 0 7px", fontSize: 13 }}>One leg only</h3>
+              <p className="faint" style={{ marginTop: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+                The algo sends leg A first; if leg B is refused it takes A straight back off under
+                <code> UNWIND</code>. What survives in the report is a lone leg — however briefly, this
+                was one side of a market with nothing against it.
+              </p>
+              <div className="tw"><table>
+                <thead><tr><th className="txt">Opened</th><th className="txt">Leg</th><th>Lots</th>
+                  <th>Margin</th><th>P&amp;L</th><th className="txt">Partner</th></tr></thead>
+                <tbody>
+                  {found.half.map((s) => {
+                    const lm = legMargin(s.legs[0], opts);
+                    return (
+                      <tr key={s.key + s.legs[0].id}>
+                        <td className="txt">{when(s.openedAt)}</td>
+                        <td className="txt"><span className="legtag">{s.legs[0].leg}</span> {s.legs[0].symbol}{" "}
+                          <span className={`pill ${s.legs[0].side === "buy" ? "ok" : "bad"}`}>{s.legs[0].side}</span></td>
+                        <td>{lots(s.legs[0].volume)}</td>
+                        <td>{lm.margin === null ? <span className="faint">—</span> : show(lm.margin)}</td>
+                        <td className={pc(s.net)}>{show(s.net)}</td>
+                        <td className="txt warn">not in this report</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table></div>
+            </div>
+          )}
+
+          <div className="pb">
+            <h3 style={{ margin: "2px 0 7px", fontSize: 13 }}>How margin is worked out</h3>
+            {unset.length > 0 && (
+              <div className="signin-err warn" style={{ marginBottom: 9 }}>
+                {unset.length === 1 ? "One instrument has" : `${unset.length} instruments have`} no contract
+                size set, so no margin is shown for the spreads that use {unset.length === 1 ? "it" : "them"}.
+                An unset size is not a margin of zero.
+              </div>
+            )}
+            <div className="fields">
+              {instruments.map((i) => (
+                <F key={i.symbol} label={`${i.symbol} — units per lot`}>
+                  <input className="in" defaultValue={i.units ?? ""} placeholder="not set"
+                    onBlur={(e) => setSize(i.symbol, e.target.value)} />
+                </F>
+              ))}
+              <F label="Leverage" hint="margin = notional ÷ this">
+                <select className="in" value={leverage ?? 100} onChange={(e) => setLeverage(e.target.value)}>
+                  {LEVERAGES.map((l) => <option key={l} value={l}>{l}×</option>)}
+                </select>
+              </F>
+            </div>
+            <p className="faint" style={{ margin: "9px 0 0", fontSize: 11.5, lineHeight: 1.6 }}>
+              Margin per leg = lots × units per lot × entry price ÷ leverage, and a spread's margin is the
+              two legs <b>added together — no offset</b>. These are the MT5 account's own settings, shared
+              with the Risk and Scenarios tabs.
+              {current.report.leverage && leverage && current.report.leverage !== leverage ? (
+                <> The report itself prints <b>1:{current.report.leverage}</b>, which is <b>not</b> what
+                margin is worked out at here — at {current.report.leverage}× these figures would be{" "}
+                {(current.report.leverage / leverage).toFixed(0)}× smaller.</>
+              ) : null}
+            </p>
           </div>
         </>
       )}
