@@ -5,7 +5,6 @@
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ],
   "crons": [
-    { "path": "/api/cron/reminders", "schedule": "0 9 * * *" },
     { "path": "/api/cron/okx-snapshot", "schedule": "5 0 * * *" }
   ]
 }

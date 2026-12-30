@@ -82,45 +82,6 @@ const p = (text) => `<p style="margin:0 0 12px;font-size:15px;line-height:1.65;c
  * per thing it is about — see sendOnce.
  */
 export const EMAILS = {
-  trial_started: ({ days, endsAt, url }) => ({
-    subject: `Your ${days}-day Nexus RAMP trial has started`,
-    html: shell({
-      heading: `You're in — ${days} days, starting now`,
-      body:
-        p(`Your trial runs until <strong style="color:${INK}">${esc(formatDay(endsAt))}</strong>. No card, and nothing to cancel: it stops on its own.`) +
-        p(`The fastest way to know whether this is for you is to import a real day of fills and look at your own book. Everything else follows from that.`),
-      action: { href: url, label: "Import your fills" },
-      footnote: `Anything you import is yours and stays yours. If the trial ends without you subscribing, nothing is deleted.`,
-    }),
-  }),
-
-  trial_ending: ({ daysLeft, endsAt, url, imported }) => ({
-    subject: daysLeft === 1 ? "Your Nexus RAMP trial ends tomorrow" : `${daysLeft} days left on your Nexus RAMP trial`,
-    html: shell({
-      heading: daysLeft === 1 ? "Your trial ends tomorrow" : `${daysLeft} days left`,
-      body:
-        p(`Your trial runs until <strong style="color:${INK}">${esc(formatDay(endsAt))}</strong>.`) +
-        // Somebody who never imported anything has not evaluated the product, and telling
-        // them "your trial is ending" is useless. Tell them what is actually missing.
-        (imported
-          ? p(`Your book stays exactly as it is either way — subscribing just keeps the door open.`)
-          : p(`You haven't imported any fills yet, so there is nothing in here to judge us on. It takes about two minutes with a broker CSV, and it is worth doing before you decide.`)),
-      action: { href: url, label: imported ? "Keep your access" : "Import your fills" },
-    }),
-  }),
-
-  trial_ended: ({ url }) => ({
-    subject: "Your Nexus RAMP trial has ended",
-    html: shell({
-      heading: "Your trial has ended",
-      body:
-        p(`Your data is untouched and waiting — every fill, every broker setting, every scenario. Nothing has been deleted and nothing will be.`) +
-        p(`Subscribe and you pick up exactly where you left off.`),
-      action: { href: url, label: "Subscribe" },
-      footnote: `If Nexus RAMP wasn't right for you, we'd genuinely like to know why. Just reply to this email.`,
-    }),
-  }),
-
   subscribed: ({ endsAt, url }) => ({
     subject: "Your Nexus RAMP subscription is active",
     html: shell({
@@ -162,13 +123,13 @@ export const EMAILS = {
 /**
  * Build one, or null if we don't know that kind — never a half-written email.
  *
- * `trial_ending_3` and `trial_ending_1` are the same letter with a different number in it,
- * and they are separate kinds only so the send log can tell them apart: one reminder at
- * three days and another at one is two emails, and a single kind would make the second look
- * already-sent.
+ * Kinds the send log still carries from before free trials were withdrawn (`trial_started`,
+ * `trial_ending_3`, `trial_ending_1`, `trial_ended`) have no template any more and return
+ * null. Nothing asks for them: the endpoint and the daily reminder job that did are gone.
+ * An unknown kind returning null rather than throwing is what keeps a retired letter from
+ * taking a caller down with it.
  */
 export function buildEmail(kind, data) {
-  const base = kind.startsWith("trial_ending_") ? "trial_ending" : kind;
-  const make = EMAILS[base];
+  const make = EMAILS[kind];
   return make ? make(data) : null;
 }

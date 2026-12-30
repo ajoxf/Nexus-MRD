@@ -23,7 +23,7 @@ import { legKey } from "./lib/spreads.js";
 import { isOptionSymbol } from "./lib/options.js";
 import { expiryState, formatExpiry, expiringRows, contractFor, orientExpiries } from "./lib/expiry.js";
 import { applyOrder, moveTo, moveBy, isCustomised } from "./lib/layout.js";
-import { accessState, hasAccess, canStartTrial, daysLeft, LOCKED_COPY } from "./lib/access.js";
+import { accessState, hasAccess, daysLeft, LOCKED_COPY } from "./lib/access.js";
 import { normaliseCode, looksLikeCode, CODE_REFUSAL_COPY } from "./lib/codes.js";
 import { normaliseRef, looksLikeRef, refStillValid, describeTerms } from "./lib/affiliates.js";
 import { authErrorCopy } from "./lib/auth-errors.js";
@@ -1766,32 +1766,13 @@ function Gate({ user }) {
 function Locked({ user, sub, onChanged }) {
   const state = accessState(sub);
   const copy = LOCKED_COPY[state] ?? LOCKED_COPY.none;
-  const offerTrial = canStartTrial(sub);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState(null);
-
-  const startTrial = async () => {
-    setBusy(true); setErr(null);
-    try {
-      const r = await fetch("/api/trial", { method: "POST", headers: await authHeader() });
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(body.error || "That did not work. Please try again.");
-      onChanged();
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
 
   return (
     <SignInPage>
       <div className="signin-card">
         <h2>{copy.title}</h2>
         <p className="lede">{copy.body}</p>
-        {err && <div className="signin-err">{err}</div>}
 
-        {offerTrial && (
-          <button className="btn full" onClick={startTrial} disabled={busy}>
-            {busy ? "Setting it up…" : "Start my 14-day free trial"}
-          </button>
-        )}
         <Subscribe />
         <PayWithCrypto />
 
@@ -2094,7 +2075,7 @@ function SignIn() {
           <button type="button" className="linklike signin-inline" onClick={() => { setMode("up"); setErr(null); }}>
             Create an account
           </button>
-          {" "}— 14 days free, no card.
+          {" "}— then subscribe or redeem a code.
         </p>
       )}
       {mode === "up" && (
