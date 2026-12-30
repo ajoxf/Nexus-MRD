@@ -165,6 +165,33 @@ const remote = {
     if (error) throw noTable(error);
     return (data || []).length;
   },
+  /*
+   * MT5 history reports (supabase/migrations/0015_mt5_reports.sql).
+   *
+   * The SHEET is what is kept, not this week's reading of it: spread pairing is worked out
+   * from the cells on every visit, so a better reader later applies to reports already
+   * uploaded. NO_TABLE where the migration has not been applied, as the statements do.
+   */
+  async loadMt5Reports() {
+    const { data, error } = await supabase.from("mt5_reports")
+      .select("checksum, file_name, account, broker, currency, leverage, period_from, period_to, balance, credit, equity, sheet")
+      .order("period_to", { ascending: false });
+    if (error) throw noTable(error);
+    return data || [];
+  },
+  async saveMt5Reports(rows) {
+    if (!rows.length) return 0;
+    const uid = await myId();
+    const { data, error } = await supabase.from("mt5_reports")
+      .upsert(rows.map((r) => ({ ...r, user_id: uid })), { onConflict: "user_id,checksum", ignoreDuplicates: true })
+      .select("checksum");
+    if (error) throw noTable(error);
+    return (data || []).length;
+  },
+  async deleteMt5Report(checksum) {
+    const { error } = await supabase.from("mt5_reports").delete().eq("checksum", checksum);
+    if (error) throw noTable(error);
+  },
   async deleteStatement(checksum) {
     const { error } = await supabase.from("statements").delete().eq("checksum", checksum);
     if (error) throw noTable(error);
@@ -313,6 +340,7 @@ export const auth = isRemote
 // ---------- Browser storage (used until a database is connected) ----------
 const LS = isDemo ? "nexus-demo:" : "mrt:";
 const LS_SETTINGS = `${LS}settings`, LS_FILLS = `${LS}fills`, LS_STATEMENTS = `${LS}statements`;
+export const LS_MT5 = `${LS}mt5`;
 
 /*
  * The demo is generated afresh once a day (its dates run up to yesterday), and again whenever the
@@ -381,6 +409,29 @@ const local = {
     localStorage.setItem(LS_STATEMENTS, JSON.stringify([...cur, ...fresh]));
     return fresh.length;
   },
+  /*
+   * MT5 reports, in this browser only.
+   *
+   * A report's sheet is bigger than a statement's CSVs, and localStorage is a few megabytes
+   * in total. A save that overflows it throws, and that throw must not look like a parsing
+   * failure: it is reported as what it is, so the trader is told their browser is full
+   * rather than told their report is broken.
+   */
+  async loadMt5Reports() { await demoReady; try { return JSON.parse(localStorage.getItem(LS_MT5) || "[]"); } catch { return []; } },
+  async saveMt5Reports(rows) {
+    const cur = await this.loadMt5Reports();
+    const have = new Set(cur.map((r) => r.checksum));
+    const fresh = rows.filter((r) => !have.has(r.checksum));
+    if (!fresh.length) return 0;
+    try { localStorage.setItem(LS_MT5, JSON.stringify([...cur, ...fresh])); }
+    catch (e) {
+      const err = new Error("This browser has no room left to keep that report. Sign in to keep reports in the database instead.");
+      err.code = "NO_ROOM";
+      throw err;
+    }
+    return fresh.length;
+  },
+  async deleteMt5Report(checksum) { localStorage.setItem(LS_MT5, JSON.stringify((await this.loadMt5Reports()).filter((r) => r.checksum !== checksum))); },
   async deleteStatement(checksum) { localStorage.setItem(LS_STATEMENTS, JSON.stringify((await this.loadStatements()).filter((r) => r.checksum !== checksum))); },
   async deleteFill(id) { writeFills(readFills().filter((f) => f.id !== id)); },
   async deleteAllFills() { writeFills([]); },

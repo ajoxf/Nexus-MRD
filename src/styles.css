@@ -783,3 +783,7 @@ tr.daysub > td { background: var(--panel2); }
 .rcard .ra { font-size: 11.5px; font-weight: 600; color: var(--text); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rcard.ok .ra { color: var(--ok); }
 .banner .riskcards { margin-top: 8px; }
+
+/* The A / B badge on an MT5 spread's legs. The letters are the placing system's own —
+   a spread is sent as :A and :B — so the screen uses them rather than inventing names. */
+.legtag { display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 3px; background: var(--navy); color: #fff; font-size: 10px; font-weight: 700; margin-right: 5px; vertical-align: -3px; }
