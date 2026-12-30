@@ -28,6 +28,15 @@
 export const LEG_TAG = /^(LADDER\d+-[0-9a-f]+):([AB])$/i;
 
 /**
+ * The leg crossed to cover a quote that filled: `HEDGE0005-6293:B`.
+ *
+ * It carries the SAME `:A` / `:B` suffix as a market-crossed leg, because the algo sends it
+ * down the same path — the suffix says which side of the pair it is, not how it got there.
+ * What it does NOT carry is the quoting leg's id, so the suffix pairs it with nothing.
+ */
+export const HEDGE_LEG = /^(HEDGE\d+-[0-9a-f]+):([AB])$/i;
+
+/**
  * A resting limit on ONE leg. No suffix, because at the time it is placed there is no
  * other leg — it may never fill, and if it does the hedge is a separate decision.
  */
@@ -64,6 +73,17 @@ export function classifyComment(comment) {
 
   const legged = LEG_TAG.exec(text);
   if (legged) return { kind: "spread-leg", key: legged[1].toUpperCase(), leg: legged[2].toUpperCase() };
+
+  /*
+   * Checked BEFORE the bare forms, and separately from LADDER.
+   *
+   * `HEDGE0005-6293:B` looks like half of a tagged pair and is not one: its partner is a
+   * resting LADDER quote under a different id entirely. Folding it in with the LADDER legs
+   * would report it as a spread whose other half is missing — which reads as a naked
+   * position, and it is the opposite: it is the leg that covered one.
+   */
+  const hedgeLeg = HEDGE_LEG.exec(text);
+  if (hedgeLeg) return { kind: "hedge", key: hedgeLeg[1].toUpperCase(), leg: hedgeLeg[2].toUpperCase() };
 
   const quote = QUOTE_TAG.exec(text);
   if (quote) return { kind: "quote", key: quote[1].toUpperCase(), leg: null };
@@ -250,6 +270,8 @@ function makeSpread(key, legs, confidence) {
     legs: legs.map((l) => ({
       id: l.id, symbol: l.symbol, side: l.side, volume: l.volume,
       net: round2(l.net), leg: l.leg ?? null, tag: l.key ?? null,
+      openPrice: l.position?.openPrice ?? null,
+      closePrice: l.position?.closePrice ?? null,
     })),
     net: round2(legs.reduce((s, l) => s + l.net, 0)),
     openedAt: legs.reduce((a, l) => (a === null ? l.openedAt : Math.min(a, l.openedAt ?? a)), null),
@@ -285,4 +307,90 @@ export function summarise(found) {
     netSingle: sum(found.single),
     net: round2(sum(found.settled) + sum(found.candidate) + sum(found.half) + sum(found.single)),
   };
+}
+
+/* ------------------------------------------------------------------ margin
+
+ * What a spread ties up.
+ *
+ * Margin per leg is lots x units per lot x entry price / leverage, and a spread's margin is
+ * its two legs ADDED. No offset: a gold leg and a silver leg are two positions in two
+ * instruments, and netting their margin because a trader thinks of them as one trade is how
+ * an account looks half as risky on the screen as it is at the broker.
+ *
+ * Both inputs are the trader's to set and neither is read off the report. Units per lot
+ * differ by instrument, and the leverage printed on a statement is not always the one the
+ * broker holds. An unknown instrument returns null — which the screen shows as "set this"
+ * rather than as a margin of zero, because zero is a number a person will believe.
+ */
+export function legMargin(leg, { sizes = {}, leverage = null } = {}) {
+  const units = Number(sizes?.[leg?.symbol]);
+  const price = Number(leg?.openPrice);
+  const lots = Number(leg?.volume);
+  const lev = Number(leverage);
+  if (!Number.isFinite(units) || units <= 0) return { notional: null, margin: null, why: "no contract size" };
+  if (!Number.isFinite(lev) || lev <= 0) return { notional: null, margin: null, why: "no leverage" };
+  if (!Number.isFinite(price) || !Number.isFinite(lots)) return { notional: null, margin: null, why: "no entry price" };
+  const notional = lots * units * price;
+  return { notional: round2(notional), margin: round2(notional / lev), why: null };
+}
+
+/**
+ * The same, for a whole spread. Null if ANY leg is unpriced — a half-known total is worse
+ * than none, because it reads as the whole and is quietly short.
+ *
+ * The legs are ROUNDED FIRST and then added, not added and then rounded.
+ *
+ * The two differ by a cent often enough to matter: gold's leg is 370.996 and silver's is
+ * 213.355, which display as 371.00 and 213.36 and total 584.36 — while the unrounded sum
+ * rounds to 584.35. The screen shows the legs, so the legs have to add up to the total
+ * printed beside them. A column that does not add up is the thing a trader notices first,
+ * and once they have found one that is wrong by a cent they are right to check everything
+ * else by hand.
+ */
+export function spreadMargin(spread, opts) {
+  const legs = (spread?.legs ?? []).map((l) => legMargin(l, opts));
+  if (legs.some((l) => l.margin === null)) {
+    return { notional: null, margin: null, legs, missing: [...new Set(legs.filter((l) => l.why).map((l) => l.why))] };
+  }
+  return {
+    notional: round2(legs.reduce((t, l) => t + l.notional, 0)),
+    margin: round2(legs.reduce((t, l) => t + l.margin, 0)),
+    legs, missing: [],
+  };
+}
+
+/** Every instrument in a report, so the settings screen can ask about the ones it lacks. */
+export function instrumentsIn(found, sizes = {}) {
+  const seen = new Set();
+  for (const list of [found?.settled, found?.candidate, found?.half, found?.single]) {
+    for (const s of list ?? []) for (const l of s.legs) if (l.symbol) seen.add(l.symbol);
+  }
+  return [...seen].sort().map((symbol) => ({ symbol, units: Number(sizes?.[symbol]) || null }));
+}
+
+/**
+ * The most margin on at once.
+ *
+ * Spreads that overlap in time are on together, so the peak is a sweep over the open and
+ * close of each rather than the largest single spread — two $600 spreads held at the same
+ * time tie up $1,200, and reporting the larger of them would understate it by half.
+ */
+export function peakMargin(spreads, opts) {
+  const events = [];
+  for (const s of spreads ?? []) {
+    const { margin } = spreadMargin(s, opts);
+    if (margin === null || s.openedAt === null) continue;
+    events.push({ at: s.openedAt, delta: margin });
+    events.push({ at: s.closedAt ?? s.openedAt, delta: -margin });
+  }
+  // A close at the same instant as an open releases first: the broker frees the old margin
+  // before holding the new, and assuming otherwise invents a peak that never happened.
+  events.sort((a, b) => a.at - b.at || a.delta - b.delta);
+  let running = 0, peak = 0, at = null;
+  for (const e of events) {
+    running += e.delta;
+    if (running > peak) { peak = running; at = e.at; }
+  }
+  return { peak: round2(peak), at };
 }

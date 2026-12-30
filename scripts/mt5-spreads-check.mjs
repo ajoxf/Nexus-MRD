@@ -6,8 +6,8 @@ import {
 /*
  * Which MT5 trades were spreads, proved against a real report.
  *
- * The fixture is account 100030 at Mento Markets, 14-30 Dec 2026, with the holder's name
- * removed and every figure left exactly as the report wrote it. Its total is -$129.90, and
+ * The fixture is a real December of a real desk, anonymised - holder, account number,
+ * broker and server replaced - with every FIGURE left exactly as the report wrote it. Its total is -$129.90, and
  * that number is the spine of this file: whatever the pairing decides, the legs it pairs
  * have to add back up to what the broker says the month made.
  *
@@ -31,8 +31,23 @@ eq('an :A leg is a spread leg', classifyComment('LADDER0002-8eb6:A'), { kind: 's
 eq('and so is its :B', classifyComment('LADDER0002-8eb6:B'), { kind: 'spread-leg', key: 'LADDER0002-8EB6', leg: 'B' });
 eq('a bare LADDER id is a resting quote, not half a pair',
    classifyComment('LADDER0007-1f3c'), { kind: 'quote', key: 'LADDER0007-1F3C', leg: null });
-eq('a HEDGE id is the leg crossed to cover one',
+eq('a bare HEDGE id is the leg crossed to cover one',
    classifyComment('HEDGE0009-77aa'), { kind: 'hedge', key: 'HEDGE0009-77AA', leg: null });
+
+/*
+ * A HEDGE leg carries :A / :B TOO.
+ *
+ * The algo sends it through the same path as a market-crossed leg, so the suffix is there —
+ * it says which side of the pair this is, not how it got there. What it does not carry is
+ * the quoting leg's id. Reading `HEDGE0005-6293:B` as half of a LADDER pair would report a
+ * covered position as a naked one, which is the opposite of what happened; this is the
+ * assertion that keeps the two apart. (The committed hedge-report fixture contains exactly
+ * this comment, so it is not a hypothetical.)
+ */
+eq('a suffixed HEDGE leg is a hedge, not half a spread',
+   classifyComment('HEDGE0005-6293:B'), { kind: 'hedge', key: 'HEDGE0005-6293', leg: 'B' });
+eq('and it is never mistaken for a LADDER leg',
+   classifyComment('HEDGE0005-6293:B').kind === classifyComment('LADDER0002-8eb6:B').kind, false);
 eq('CLOSE opens nothing', classifyComment('CLOSE').kind, 'close');
 eq('nor does UNWIND', classifyComment('UNWIND').kind, 'close');
 eq('nor CXL, RECONCILE or UNCLAIMED',
@@ -118,11 +133,25 @@ const report = (...legs) => ({ orders: legs.map((l) => l.order), positions: legs
  */
 const quoted = spreadsFrom(report(
   leg('2001', 'GOLDG27.r', 'buy', 'LADDER0011-aa01', at('09:00:00'), 300),
-  leg('2002', 'SILVER_MAR27.a', 'sell', 'HEDGE0012-bb02', at('09:00:01'), -250),
+  leg('2002', 'SILVER_MAR27.a', 'sell', 'HEDGE0012-bb02:B', at('09:00:01'), -250),
 ));
 eq('a quote and its hedge are NOT reported as settled', quoted.settled.length, 0);
 eq('they are offered as one candidate', quoted.candidate.length, 1);
 eq('carrying both ids, so the pairing can be audited', quoted.candidate[0].key, 'LADDER0011-AA01+HEDGE0012-BB02');
+
+/*
+ * A hedge leg with NOTHING to cover.
+ *
+ * Its quoting leg is on the other MT5 account, in a report that has not been uploaded. It is
+ * reported as a single rather than as half a spread: we know it covered something, we just
+ * cannot see what, and calling it a naked leg would raise an alarm about a position that was
+ * hedged all along.
+ */
+const orphanHedge = spreadsFrom(report(
+  leg('2003', 'SILVER_MAR27.a', 'sell', 'HEDGE0012-bb02:B', at('09:00:01'), -250),
+));
+eq('a lone hedge leg is not reported as a naked half', orphanHedge.half.length, 0);
+eq('it is a single', orphanHedge.single.length, 1);
 eq('and the gap that justified it', quoted.candidate[0].apartSec, 1);
 eq('its net is still the two legs', quoted.candidate[0].net, 50);
 eq('and it SAYS it is not tagged',
@@ -137,7 +166,7 @@ eq('and it SAYS it is not tagged',
  */
 const apart = spreadsFrom(report(
   leg('2001', 'GOLDG27.r', 'buy', 'LADDER0011-aa01', at('09:00:00'), 300),
-  leg('2002', 'SILVER_MAR27.a', 'sell', 'HEDGE0012-bb02', at('11:00:00'), -250),
+  leg('2002', 'SILVER_MAR27.a', 'sell', 'HEDGE0012-bb02:B', at('11:00:00'), -250),
 ));
 eq('legs two hours apart are not paired', apart.candidate.length, 0);
 eq('they are reported as two singles', apart.single.length, 2);
@@ -145,7 +174,7 @@ eq('the window is the only thing that decided it', HEDGE_WINDOW_SEC, 120);
 
 const sameSide = spreadsFrom(report(
   leg('2001', 'GOLDG27.r', 'buy', 'LADDER0011-aa01', at('09:00:00'), 300),
-  leg('2002', 'SILVER_MAR27.a', 'buy', 'HEDGE0012-bb02', at('09:00:01'), -250),
+  leg('2002', 'SILVER_MAR27.a', 'buy', 'HEDGE0012-bb02:B', at('09:00:01'), -250),
 ));
 eq('two buys are not a spread however close together', sameSide.candidate.length, 0);
 
