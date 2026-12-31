@@ -54,7 +54,7 @@ export default async function handler(request, response) {
    */
   const { data: loginRows } = await db
     .from("client_logins")
-    .select("user_id, login_id, status, must_change_password, failures, last_failure_at, last_sign_in_at");
+    .select("user_id, login_id, status, must_change_password, failures, last_failure_at, last_sign_in_at, recovery_email");
   const byLogin = new Map((loginRows ?? []).map((l) => [l.user_id, l]));
 
   const byUser = new Map((subs ?? []).map((s) => [s.user_id, s]));

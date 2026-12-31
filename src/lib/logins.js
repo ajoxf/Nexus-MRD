@@ -39,6 +39,48 @@ export const looksLikeLoginId = (v) => LOGIN_ID_RE.test(normaliseLoginId(v));
 /** Does this look like an email rather than a login id? Used to tell the two doors apart. */
 export const looksLikeEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v ?? "").trim());
 
+/*
+ * ---------------------------------------------------------------------------
+ * AN ADDRESS THAT CANNOT EXIST, FOR AN ACCOUNT THAT DOES NOT NEED ONE
+ * ---------------------------------------------------------------------------
+ * Supabase requires every account to carry an email address and enforces that no two
+ * accounts share one — a unique index in its own schema, not a setting anybody can turn
+ * off. That is a sensible rule for a product where the address IS the login. Here it is
+ * not: a client signs in with six digits, and the desk may well be onboarding three
+ * traders at one firm who share a single address, or a client who has no address to give.
+ *
+ * So the address Supabase holds and the address the desk writes to are separated. When
+ * the desk gives no usable address, the account gets one of these instead: unique by
+ * construction, because the login id already is.
+ *
+ * `.invalid` is reserved by RFC 2606 precisely so that it can never be registered and can
+ * never route. A typo'd real domain could one day belong to somebody who starts receiving
+ * a stranger's password resets; this cannot, ever.
+ */
+export const SYNTHETIC_EMAIL_DOMAIN = "logins.nexus.invalid";
+
+export const syntheticEmailFor = (loginId) => `${normaliseLoginId(loginId)}@${SYNTHETIC_EMAIL_DOMAIN}`;
+
+export const isSyntheticEmail = (v) =>
+  String(v ?? "").trim().toLowerCase().endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`);
+
+/**
+ * The address a human would actually read, or nothing.
+ *
+ * Deliberately returns null rather than a synthetic address. Every caller of this is about
+ * to put the result in front of a person or into a message — a receipt, a reset, a line in
+ * the admin table — and `100003@logins.nexus.invalid` is worse than an honest blank in all
+ * three. A blank says "we have no address for them", which is true and actionable; the
+ * synthetic one says "here is where to write", which is false.
+ */
+export function contactEmailOf({ authEmail = null, recoveryEmail = null } = {}) {
+  for (const candidate of [recoveryEmail, authEmail]) {
+    const v = String(candidate ?? "").trim();
+    if (v && looksLikeEmail(v) && !isSyntheticEmail(v)) return v.toLowerCase();
+  }
+  return null;
+}
+
 /**
  * Deliberately excludes 0/O, 1/I/L and 5/S.
  *

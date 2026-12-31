@@ -3,6 +3,7 @@ import {
   normaliseLoginId, looksLikeLoginId, looksLikeEmail, formatLoginId,
   generateTempPassword, generateRecoveryCodes, maskEmail, lockState,
   LOGIN_ID_RE, FIRST_LOGIN_ID, MAX_ATTEMPTS, SIGN_IN_REFUSAL,
+  SYNTHETIC_EMAIL_DOMAIN, syntheticEmailFor, isSyntheticEmail, contactEmailOf,
 } from '../src/lib/logins.js';
 
 /*
@@ -222,6 +223,63 @@ eq('and no reply says "already used"', spendReplies.some((r) => /already used|al
 eq('spending a code requires a signed-in caller', /callerFrom\(request, db\)/.test(spend), true);
 eq('and it removes the factor rather than issuing a session',
    /deleteFactor/.test(spend) && !/signInWith|setSession/.test(spend), true);
+
+/*
+ * ---------------------------------------------------------------------------
+ * THE ADDRESS SUPABASE HOLDS IS NOT THE ADDRESS A PERSON READS
+ * ---------------------------------------------------------------------------
+ * Supabase insists on a unique email per account. The desk does not: three traders at one
+ * firm may share one address, and some clients give none at all. So an account with no
+ * usable address of its own gets a synthetic one, and everything that shows an address to
+ * a human, or sends to it, has to refuse to use that.
+ */
+eq('the synthetic domain cannot be registered by anybody',
+   SYNTHETIC_EMAIL_DOMAIN.endsWith('.invalid'), true);
+
+eq('a synthetic address is built from the login id', syntheticEmailFor('100003'),
+   `100003@${SYNTHETIC_EMAIL_DOMAIN}`);
+eq('and so is unique exactly as often as the id is',
+   syntheticEmailFor('100003') === syntheticEmailFor('100004'), false);
+eq('a spaced or hyphenated id still yields one address',
+   syntheticEmailFor('100 003') === syntheticEmailFor('100-003'), true);
+
+eq('a synthetic address is recognised', isSyntheticEmail(syntheticEmailFor('100001')), true);
+eq('whatever its case', isSyntheticEmail('100001@LOGINS.NEXUS.INVALID'), true);
+eq('a real address is not', isSyntheticEmail('rajiv@menoncapital.in'), false);
+// The suffix has to be the whole domain, not a substring of a real one somebody registers.
+eq('nor is a lookalike domain', isSyntheticEmail('a@logins.nexus.invalid.co'), false);
+eq('nothing is not', isSyntheticEmail(null) || isSyntheticEmail(''), false);
+
+/*
+ * contactEmailOf returns NOTHING rather than a synthetic address. Every caller is about to
+ * put the answer in front of a person or into a message, and a blank is honest where
+ * "100003@logins.nexus.invalid" is a lie about where to write.
+ */
+eq('the desk address wins over the account address',
+   contactEmailOf({ authEmail: '100003@' + SYNTHETIC_EMAIL_DOMAIN, recoveryEmail: 'desk@firm.com' }),
+   'desk@firm.com');
+eq('the account address is used when there is no other',
+   contactEmailOf({ authEmail: 'rajiv@menoncapital.in', recoveryEmail: null }), 'rajiv@menoncapital.in');
+eq('a synthetic address is never returned',
+   contactEmailOf({ authEmail: syntheticEmailFor('100003'), recoveryEmail: null }), null);
+eq('and neither is a synthetic one stored as the recovery address',
+   contactEmailOf({ authEmail: syntheticEmailFor('100003'), recoveryEmail: syntheticEmailFor('100003') }), null);
+eq('rubbish is not an address', contactEmailOf({ authEmail: 'not-an-address' }), null);
+eq('nothing at all is nothing', contactEmailOf({}), null);
+eq('an address is lowered so two spellings are one address',
+   contactEmailOf({ recoveryEmail: '  Desk@Firm.COM ' }), 'desk@firm.com');
+
+/*
+ * One address, many clients. This is the whole point of the change: the shared address is
+ * held as the desk address on each login row, and each account's own identity is its own.
+ */
+const shared = 'ops@onefirm.com';
+const three = ['100010', '100011', '100012'].map((id) => ({
+  authEmail: syntheticEmailFor(id), recoveryEmail: shared,
+}));
+eq('three clients can share one address', three.map(contactEmailOf), [shared, shared, shared]);
+eq('while their accounts stay distinct',
+   new Set(three.map((c) => c.authEmail)).size, 3);
 
 console.log(fail ? `\n${fail} FAILED (${pass} passed)` : `\nall ${pass} passed`);
 process.exit(fail ? 1 : 0);

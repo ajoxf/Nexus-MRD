@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { contactEmailOf } from "../src/lib/logins.js";
 
 /*
  * The server's Supabase client, and the only thing that may write a subscription.
@@ -48,4 +49,23 @@ export async function adminFrom(request, db) {
     .maybeSingle();
   if (error || !data) return null;
   return user;
+}
+
+/**
+ * Where to actually write to this account, or nothing.
+ *
+ * An account's Supabase address is its identity, not necessarily a mailbox. Clients the
+ * desk creates without an address of their own carry a synthetic one that can never route,
+ * because Supabase insists every account has a unique address and the desk does not. The
+ * address a person would read is on the login row, where several clients may share one.
+ *
+ * Every caller of this is about to SEND something. Returning null for "we have no address
+ * for them" is the only safe answer: the alternative is a receipt addressed into a void,
+ * or worse, a reset link sent to a domain somebody else could one day own.
+ */
+export async function contactAddress(db, user) {
+  if (!user?.id) return null;
+  const { data } = await db
+    .from("client_logins").select("recovery_email").eq("user_id", user.id).maybeSingle();
+  return contactEmailOf({ authEmail: user.email, recoveryEmail: data?.recovery_email });
 }

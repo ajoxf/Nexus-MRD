@@ -1,4 +1,4 @@
-import { callerFrom, json, serviceClient } from "./_supabase.js";
+import { callerFrom, json, serviceClient, contactAddress } from "./_supabase.js";
 import { siteUrl, stripeClient, stripeConfigured } from "./_stripe.js";
 
 /*
@@ -34,7 +34,7 @@ export default async function handler(request, response) {
        */
       ...(sub?.provider_customer_id
         ? { customer: sub.provider_customer_id }
-        : { customer_email: user.email ?? undefined }),
+        : { customer_email: (await contactAddress(db, user)) ?? undefined }),
       /*
        * Who this is, carried through Stripe and back. The webhook arrives with no session
        * and no cookie — this is the only thread tying a payment to an account, and without
