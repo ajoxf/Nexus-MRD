@@ -41,12 +41,24 @@ const ORIENT_PRODUCTS = {
   HO_CL: { size: 1000, margin: 35700, lev: "", note: "Heating oil crack" },
   CL_CL: { size: 1000, margin: 3483, lev: "", note: "WTI calendar spread" },
 };
-const NEW_BROKER = { method: "leverage", leverage: 100, capital: 100000, callRatio: 100, stopRatio: 50, currency: "USD", products: {} };
+/*
+ * A NEW ACCOUNT HAS NO MONEY IN IT UNTIL SOMEBODY SAYS SO.
+ *
+ * Capital deployed is typed in by a person; nothing reads a balance from a broker. So a
+ * default of anything but zero is an invented figure presented as fact, and every number
+ * resting on it — total net equity, TNE/IM, room to call, return on capital — inherits the
+ * invention. A client signing in for the first time was shown $600,000 they did not have.
+ *
+ * Zero is the honest starting point: the screens read "—" rather than a wrong number, and
+ * the moment there are fills against an account with no funds recorded, the warnings panel
+ * says so in as many words.
+ */
+const NEW_BROKER = { method: "leverage", leverage: 100, capital: 0, callRatio: 100, stopRatio: 50, currency: "USD", products: {} };
 const DEFAULT_SETTINGS = {
   limits: { minRatio: 200, maxRiskPct: 2, dailyLossPct: 5, maxTrades: 10, includeRealized: true },
   brokers: [
-    { id: "orient", name: "Orient", method: "fixed", leverage: 100, capital: 500000, callRatio: 100, stopRatio: 50, currency: "USD", products: ORIENT_PRODUCTS },
-    { id: "mt5", name: "MT5", method: "leverage", leverage: 100, capital: 100000, callRatio: 100, stopRatio: 50, currency: "USD", products: {} },
+    { id: "orient", name: "Orient", method: "fixed", leverage: 100, capital: 0, callRatio: 100, stopRatio: 50, currency: "USD", products: ORIENT_PRODUCTS },
+    { id: "mt5", name: "MT5", method: "leverage", leverage: 100, capital: 0, callRatio: 100, stopRatio: 50, currency: "USD", products: {} },
   ],
   marks: {},
   view: "all",
