@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback, createContext, useContext } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback, createContext, useContext, Fragment } from "react";
 import { db, isRemote, auth, isDemo, resetDemo } from "./lib/db.js";
 import { computeBook, withCommission } from "./lib/positions.js";
 import { settleOf, instrumentOf } from "./lib/brokerFeed.js";
@@ -1009,6 +1009,63 @@ function AdminCustomers({ rows, busy, onSet, onSaved, onRefresh }) {
  * themselves. The server checks the admins table on every one of them; this screen is a
  * convenience, never the lock.
  */
+/*
+ * Fix a name where the names are read.
+ *
+ * Only the two fields that are shown on this tab. The stage, the phone number and the
+ * desk's notes belong to the Customers tab and are not sent at all — the server leaves a
+ * column it was not given alone, so renaming somebody here cannot quietly erase what
+ * somebody else wrote about them there.
+ */
+function EditClientName({ row, onClose, onSaved }) {
+  const crm = row.crm ?? {};
+  const [fullName, setFullName] = useState(crm.full_name ?? "");
+  const [firm, setFirm] = useState(crm.firm ?? "");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const r = await fetch("/api/admin/customer", {
+        method: "POST", headers: await authHeader(),
+        body: JSON.stringify({ userId: row.id, fullName, firm }),
+      });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || "Could not save that.");
+      await onSaved?.();
+      onClose();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <tr className="admin-notes">
+      <td colSpan={5}>
+        <div className="admin-notes-in">
+          <div className="fg c2">
+            <F label="Name" hint="Shown here, on the Customers tab and on their statements.">
+              <input className="in" value={fullName} autoFocus disabled={busy}
+                onChange={(e) => setFullName(e.target.value)} placeholder="Who you deal with" />
+            </F>
+            <F label="Firm" hint="Optional.">
+              <input className="in" value={firm} disabled={busy}
+                onChange={(e) => setFirm(e.target.value)} />
+            </F>
+          </div>
+          {err && <div className="signin-err">{err}</div>}
+          <div className="admin-set">
+            <button className="btn" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button>
+            <button className="btn ghost" disabled={busy} onClick={onClose}>Cancel</button>
+            <span className="faint" style={{ fontSize: 11.5 }}>
+              Their login ID and password are not touched by this.
+            </span>
+          </div>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
 function AdminLogins({ rows, onRefresh }) {
   const [busy, setBusy] = useState(null);
   const [err, setErr] = useState(null);
@@ -1030,6 +1087,11 @@ function AdminLogins({ rows, onRefresh }) {
   const blank = { fullName: "", email: "", firm: "", whatsapp: "", grantAccess: true };
   const [draft, setDraft] = useState(blank);
   const [making, setMaking] = useState(false);
+  /*
+   * Which row is being renamed, if any. One at a time: two open editors on one table is two
+   * sets of unsaved changes and no way to tell which is which.
+   */
+  const [editing, setEditing] = useState(null);
   const set = (k) => (e) => setDraft((d) => ({ ...d, [k]: e.target.value }));
 
   const create = async (e) => {
@@ -1182,7 +1244,8 @@ function AdminLogins({ rows, onRefresh }) {
                 const locked = lockedUntil(login);
                 const working = busy?.startsWith(`${row.id}|`);
                 return (
-                  <tr key={row.id}>
+                  <Fragment key={row.id}>
+                  <tr>
                     {/* Never row.email on its own: an account created without an address of
                         its own carries a synthetic one that reaches nobody, and printing it
                         here invites somebody to write to it. */}
@@ -1208,6 +1271,17 @@ function AdminLogins({ rows, onRefresh }) {
                     <td className="txt dim">{login ? day(login.last_sign_in_at) : "—"}</td>
                     <td className="txt">
                       <div className="admin-set">
+                        {/*
+                          * Renaming where the names are shown.
+                          *
+                          * The same editor lives on the Customers tab, behind a name that
+                          * looks like text and happens to be a button. Nobody finds it. The
+                          * desk reads names here, so it should be able to fix them here.
+                          */}
+                        <button className="btn ghost" disabled={working}
+                          onClick={() => setEditing(editing === row.id ? null : row.id)}>
+                          {editing === row.id ? "Close" : "Edit"}
+                        </button>
                         {!login ? (
                           <button className="btn" disabled={working}
                             onClick={() => act(row, "issue", `Issue a login ID for ${row.email}?\n\nThis sets a temporary password, so their current one stops working.`)}>
@@ -1235,6 +1309,10 @@ function AdminLogins({ rows, onRefresh }) {
                       </div>
                     </td>
                   </tr>
+                  {editing === row.id && (
+                    <EditClientName row={row} onClose={() => setEditing(null)} onSaved={onRefresh} />
+                  )}
+                  </Fragment>
                 );
               })}
             </tbody>
