@@ -33,7 +33,7 @@ import { spreadsAcross, summarise as mt5Summarise, legMargin, spreadMargin, peak
 import { openMt5File, toStoredMt5, fromStoredMt5, fundsOf, fillsFromMt5Report, statedProfit, mt5BrokerId, mt5BrokerName } from "./lib/mt5Report.js";
 import { summaryRows, monthsIn } from "./lib/cumulative.js";
 import { accountSources, needsAccountNumbers, kindMeta, KINDS } from "./lib/accountKinds.js";
-import { looksLikeLoginId, normaliseLoginId, lockState } from "./lib/logins.js";
+import { looksLikeLoginId, normaliseLoginId, lockState, contactEmailOf } from "./lib/logins.js";
 
 // ---------- defaults ----------
 const ORIENT_PRODUCTS = {
@@ -1096,7 +1096,8 @@ function AdminLogins({ rows, onRefresh }) {
               {" · "}temporary password <b className="num" style={{ fontSize: 20 }}>{issued.tempPassword}</b>
             </p>
             <p className="faint" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
-              For {issued.fullName ? `${issued.fullName} (${issued.email})` : issued.email}.{" "}
+              For {issued.fullName || issued.email || "them"}{issued.fullName && issued.email ? ` (${issued.email})` : ""}.
+              {!issued.email && " No email address is held for them, so a forgotten password is yours to reset."}{" "}
               <b>This password is not stored anywhere</b> — it exists on this screen and
               nowhere else, so copy it before you close this. They will be made to choose their own the
               first time they sign in, and set up an authenticator straight after. If it is lost before
@@ -1133,9 +1134,9 @@ function AdminLogins({ rows, onRefresh }) {
                 <input className="in" value={draft.fullName} onChange={set("fullName")}
                   placeholder="Their name" required disabled={making} />
               </label>
-              <label className="f">Email <small>For password resets and receipts. They sign in with the number, not this.</small>
+              <label className="f">Email <small>Optional. For resets and receipts — they sign in with the number, not this. Several clients may share one address.</small>
                 <input className="in" type="email" value={draft.email} onChange={set("email")}
-                  placeholder="name@firm.com" required disabled={making} />
+                  placeholder="Leave blank if they have none" disabled={making} />
               </label>
             </div>
             <div className="fg c2">
@@ -1182,8 +1183,18 @@ function AdminLogins({ rows, onRefresh }) {
                 const working = busy?.startsWith(`${row.id}|`);
                 return (
                   <tr key={row.id}>
-                    <td className="txt">{row.crm?.full_name || row.email}
-                      {row.crm?.full_name && <div className="faint">{row.email}</div>}</td>
+                    {/* Never row.email on its own: an account created without an address of
+                        its own carries a synthetic one that reaches nobody, and printing it
+                        here invites somebody to write to it. */}
+                    <td className="txt">{(() => {
+                      const to = contactEmailOf({ authEmail: row.email, recoveryEmail: login?.recovery_email });
+                      const name = row.crm?.full_name;
+                      return (<>
+                        {name || to || <span className="faint">No name or address</span>}
+                        {name && to && <div className="faint">{to}</div>}
+                        {!to && name && <div className="faint">No email address</div>}
+                      </>);
+                    })()}</td>
                     <td className="txt">
                       {login ? <b className="num">{login.login_id}</b> : <span className="faint">none yet</span>}
                     </td>

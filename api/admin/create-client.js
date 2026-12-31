@@ -1,5 +1,5 @@
 import { adminFrom, json, serviceClient } from "../_supabase.js";
-import { generateTempPassword, looksLikeEmail, looksLikeLoginId } from "../../src/lib/logins.js";
+import { generateTempPassword, looksLikeEmail, looksLikeLoginId, syntheticEmailFor } from "../../src/lib/logins.js";
 
 const trim = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
@@ -48,7 +48,15 @@ export default async function handler(request, response) {
   const grantAccess = body.grantAccess !== false;
 
   if (!fullName) return json(response, 400, { error: "Give them a name." });
-  if (!looksLikeEmail(email)) return json(response, 400, { error: "That email address does not look right." });
+  /*
+   * An address is optional, but a thing typed into the box has to be an address.
+   *
+   * Blank means "they have none" and is a real answer. Nonsense in the box means a typo,
+   * and accepting it would store a contact address that silently reaches nobody.
+   */
+  if (email && !looksLikeEmail(email)) {
+    return json(response, 400, { error: "That email address does not look right. Leave it blank if they have none." });
+  }
 
   /*
    * The id is drawn BEFORE the account exists.
@@ -66,27 +74,60 @@ export default async function handler(request, response) {
   const tempPassword = generateTempPassword();
 
   /*
-   * Confirmed on creation, deliberately.
+   * ---------------------------------------------------------------------------
+   * THE ADDRESS SUPABASE HOLDS IS NOT THE ADDRESS THE DESK WRITES TO
+   * ---------------------------------------------------------------------------
+   * Supabase requires one address per account and refuses to let two accounts share one.
+   * The desk has no such rule: three traders at one firm may share an address, and some
+   * clients give none. Since a client signs in with six digits, the address Supabase holds
+   * is doing no work at sign-in and does not need to be the one a person would write to.
    *
-   * The confirmation email exists to prove that whoever typed the address can read it. Here
-   * an admin typed it, the client is often standing in front of them, and the credential is
-   * handed over by hand — so the mail would only be a link the client has to chase before
-   * they can use a password the desk already gave them.
+   * So the typed address is kept as the DESK's address on the login row, where duplicates
+   * and blanks are both fine, and the account identity is dealt with separately below.
+   *
+   * Confirmed on creation, deliberately: the confirmation mail exists to prove whoever
+   * typed the address can read it, and here an admin typed it with the client often
+   * standing in front of them. It would only be a link to chase before they could use a
+   * password the desk had already handed over.
    */
-  const { data: made, error: createError } = await db.auth.admin.createUser({
-    email,
+  const makeUser = (addr) => db.auth.admin.createUser({
+    email: addr,
     password: tempPassword,
     email_confirm: true,
     user_metadata: { full_name: fullName || undefined, whatsapp: whatsapp || undefined },
   });
 
+  const taken = (e) => /already|exists|registered|duplicate/i.test(e?.message ?? "");
+  const fallbackAddress = syntheticEmailFor(loginId);
+  const shareNote = [];
+
+  let made = null;
+  let createError = null;
+
+  if (email) {
+    ({ data: made, error: createError } = await makeUser(email));
+    /*
+     * The address is in use, so this account takes an unreachable one of its own and the
+     * typed address becomes the desk's address instead.
+     *
+     * This is not a workaround, it is the behaviour asked for: one address covering several
+     * clients. It is said out loud in the reply rather than done quietly, because an admin
+     * who believes they have just attached a second account to a live mailbox should be
+     * corrected.
+     */
+    if (createError && taken(createError)) {
+      shareNote.push(
+        `${email} is already on another account, so this one signs in on its number alone. ` +
+        "The address is kept as the desk's address for them.",
+      );
+      ({ data: made, error: createError } = await makeUser(fallbackAddress));
+    }
+  } else {
+    ({ data: made, error: createError } = await makeUser(fallbackAddress));
+  }
+
   if (createError || !made?.user) {
-    const already = /already|exists|registered|duplicate/i.test(createError?.message ?? "");
-    return json(response, already ? 409 : 500, {
-      error: already
-        ? "An account with that email address already exists. Issue its login from the table below instead."
-        : "Could not create that account.",
-    });
+    return json(response, 500, { error: "Could not create that account." });
   }
 
   const userId = made.user.id;
@@ -94,7 +135,9 @@ export default async function handler(request, response) {
   const { error: insertError } = await db.from("client_logins").insert({
     user_id: userId,
     login_id: loginId,
-    recovery_email: email,
+    // Null where none was given. A column that holds "" for "none" is one every reader has
+    // to remember to treat as empty, and one of them eventually forgets.
+    recovery_email: email || null,
     must_change_password: true,
     created_by: admin.id,
   });
@@ -117,7 +160,7 @@ export default async function handler(request, response) {
    * Customers tab in ten seconds; an account that was refused because its firm name would
    * not write is a client left standing at the desk.
    */
-  const notes = [];
+  const notes = [...shareNote];
 
   const { error: crmError } = await db.from("customers").upsert(
     {
@@ -157,7 +200,8 @@ export default async function handler(request, response) {
     userId,
     loginId,
     tempPassword,
-    email,
+    // What a person would write to, or nothing. Never the synthetic address.
+    email: email || null,
     fullName,
     granted: grantAccess,
     notes,

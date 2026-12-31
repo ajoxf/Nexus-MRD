@@ -1,4 +1,4 @@
-import { callerFrom, json, serviceClient } from "./_supabase.js";
+import { callerFrom, json, serviceClient, contactAddress } from "./_supabase.js";
 import { siteUrl } from "./_stripe.js";
 import { createCheckout, cregisConfigured, cryptoPlan } from "./_cregis.js";
 
@@ -45,7 +45,7 @@ export default async function handler(request, response) {
   try {
     const { checkoutUrl, cregisOrderId } = await createCheckout({
       orderId: order.id,
-      email: user.email ?? "",
+      email: (await contactAddress(db, user)) ?? "",
       amount: plan.amount,
       currency: plan.currency,
       siteUrl: siteUrl(request),

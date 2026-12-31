@@ -1,5 +1,5 @@
 import { HANDLED_EVENTS, rowFromStripe } from "../src/lib/billing.js";
-import { json, serviceClient } from "./_supabase.js";
+import { json, serviceClient, contactAddress } from "./_supabase.js";
 import { rawBody, stripeClient } from "./_stripe.js";
 import { sendOnce } from "./_email.js";
 import { creditReferral } from "./_affiliates.js";
@@ -122,7 +122,9 @@ export default async function handler(request, response) {
      * sees one confirmation a month, which is what they would expect from a bank.
      */
     const { data: who } = await db.auth.admin.getUserById(userId);
-    const to = who?.user?.email;
+    // Not who.user.email: that may be a synthetic address this account was given
+    // because Supabase needs one. contactAddress returns only a real mailbox.
+    const to = await contactAddress(db, who?.user);
     if (to) {
       const site = (process.env.SITE_URL || "https://nexus-funds.vercel.app").replace(/\/+$/, "");
       if (row.status === "active" && event.type !== "customer.subscription.deleted") {
