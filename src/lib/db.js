@@ -335,32 +335,17 @@ export const auth = isRemote
         }
       },
       /*
-       * Sign up, carrying the details they gave with them.
+       * There is no signUp here any more.
        *
-       * They travel as user metadata because at this moment there is no session to
-       * authenticate — the account is not confirmed and nobody is signed in. /api/profile
-       * copies them into the CRM table on the first authenticated load, which is the only
-       * thing that can write there.
+       * Accounts are issued by the desk on the admin Logins tab, which creates the account
+       * with the service role and hands back a six-digit id and a one-time password. A
+       * browser-side signUp was the public door onto that, and it is closed.
        *
-       * Metadata is user-writable, so it is trusted for a name and a number — theirs to
-       * state — and for nothing else. It grants no access and decides nothing.
+       * Closing it in this file is not sufficient on its own: Supabase will still accept a
+       * sign-up posted straight at its own endpoint with the public anon key, and Google
+       * sign-in creates an account on first use. Both are turned off in the Supabase
+       * dashboard, under Authentication, by disallowing new sign-ups.
        */
-      async signUp(email, password, details = {}) {
-        const { error } = await supabase.auth.signUp({
-          email: email.trim(),
-          password,
-          options: {
-            // Back to this site after confirming, where the gate decides what they hold.
-            emailRedirectTo: window.location.origin,
-            data: {
-              first_name: (details.firstName ?? "").trim() || undefined,
-              last_name: (details.lastName ?? "").trim() || undefined,
-              whatsapp: (details.whatsapp ?? "").trim() || undefined,
-            },
-          },
-        });
-        if (error) throw error;
-      },
       /*
        * Push the signed-in account's details into the CRM table.
        *
