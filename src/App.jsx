@@ -1021,6 +1021,42 @@ function AdminLogins({ rows, onRefresh }) {
    */
   const [issued, setIssued] = useState(null);
 
+  /*
+   * The new-client form, held here rather than in a child component.
+   *
+   * The thing it produces — an id and a one-time password — is displayed by the panel above,
+   * which the Issue button also fills. One place that shows a credential, not two.
+   */
+  const blank = { fullName: "", email: "", firm: "", whatsapp: "", grantAccess: true };
+  const [draft, setDraft] = useState(blank);
+  const [making, setMaking] = useState(false);
+  const set = (k) => (e) => setDraft((d) => ({ ...d, [k]: e.target.value }));
+
+  const create = async (e) => {
+    e.preventDefault();
+    setMaking(true); setErr(null);
+    try {
+      const r = await fetch("/api/admin/create-client", {
+        method: "POST",
+        headers: await authHeader(),
+        body: JSON.stringify(draft),
+      });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || "That did not work.");
+      setIssued({
+        email: body.email,
+        fullName: body.fullName,
+        loginId: body.loginId,
+        tempPassword: body.tempPassword,
+        granted: body.granted,
+        notes: body.notes ?? [],
+      });
+      setDraft(blank);
+      await onRefresh?.();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e2) { setErr(e2.message); } finally { setMaking(false); }
+  };
+
   const act = async (row, action, confirmText) => {
     if (confirmText && !window.confirm(confirmText)) return;
     setBusy(`${row.id}|${action}`); setErr(null);
@@ -1060,13 +1096,73 @@ function AdminLogins({ rows, onRefresh }) {
               {" · "}temporary password <b className="num" style={{ fontSize: 20 }}>{issued.tempPassword}</b>
             </p>
             <p className="faint" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
-              For {issued.email}. <b>This password is not stored anywhere</b> — it exists on this screen and
+              For {issued.fullName ? `${issued.fullName} (${issued.email})` : issued.email}.{" "}
+              <b>This password is not stored anywhere</b> — it exists on this screen and
               nowhere else, so copy it before you close this. They will be made to choose their own the
-              first time they sign in, and if it is lost before then, issue another.
+              first time they sign in, and set up an authenticator straight after. If it is lost before
+              then, issue another.
+              {issued.granted === false && " They have no access yet — set a subscription on the Customers tab."}
             </p>
+            {/* Things that did not save. The login works regardless, which is why these are a
+                note here rather than a failure that threw the whole creation away. */}
+            {issued.notes?.length > 0 && (
+              <ul className="warn" style={{ margin: "10px 0 0", paddingLeft: 18, fontSize: 11.5, lineHeight: 1.6 }}>
+                {issued.notes.map((n) => <li key={n}>{n}</li>)}
+              </ul>
+            )}
           </div>
         </section>
       )}
+
+      {/*
+        * Making a client, rather than waiting for one to make themselves.
+        *
+        * The table below can only issue an id to an account that already exists, which until
+        * now meant the client had to find a public sign-up form, invent a password and
+        * register an address before the desk could give them the number they actually sign in
+        * with. This panel does the whole thing in one press, and the public form is gone.
+        */}
+      <section className="panel">
+        <div className="ph">
+          <h2>Add a client<span className="dim">creates the account and the login together</span></h2>
+        </div>
+        <div className="pb">
+          <form className="admin-issue" style={{ maxWidth: 760 }} onSubmit={create}>
+            <div className="fg c2">
+              <label className="f">Full name <small>As it should appear on their statements.</small>
+                <input className="in" value={draft.fullName} onChange={set("fullName")}
+                  placeholder="Their name" required disabled={making} />
+              </label>
+              <label className="f">Email <small>For password resets and receipts. They sign in with the number, not this.</small>
+                <input className="in" type="email" value={draft.email} onChange={set("email")}
+                  placeholder="name@firm.com" required disabled={making} />
+              </label>
+            </div>
+            <div className="fg c2">
+              <label className="f">Firm <small>Optional.</small>
+                <input className="in" value={draft.firm} onChange={set("firm")} disabled={making} />
+              </label>
+              <label className="f">WhatsApp <small>Optional.</small>
+                <input className="in" value={draft.whatsapp} onChange={set("whatsapp")} disabled={making} />
+              </label>
+            </div>
+            <div className="sep" />
+            <label className="check">
+              <input type="checkbox" checked={draft.grantAccess} disabled={making}
+                onChange={(e) => setDraft((d) => ({ ...d, grantAccess: e.target.checked }))} />
+              <span>Give them access straight away{" "}
+                <span className="faint">— open-ended, no end date. Leave this unticked and they can sign in
+                but the desk stays gated until you set a subscription on the Customers tab.</span>
+              </span>
+            </label>
+            <div>
+              <button className="btn" type="submit" disabled={making}>
+                {making ? "Creating…" : "Create the account and issue a login"}
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
 
       <section className="panel">
         <div className="ph">
@@ -2159,10 +2255,18 @@ function SignInPage({ children }) {
 function SignIn() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
-  const [whatsapp, setWhatsapp] = useState("");
-  const [mode, setMode] = useState("in");     // "in" | "up" | "forgot"
+  /*
+   * PUBLIC SIGN-UP IS CLOSED.
+   *
+   * There used to be a third mode here, "up", and a link inviting anybody to make an
+   * account. Nexus accounts are issued by the desk now — a client is created on the admin
+   * Logins tab, which makes the account, grants access and draws the six-digit id in one
+   * press — so a public form that mints accounts is a second door onto a product nobody can
+   * buy through it. It also still advertised a fourteen-day trial that was withdrawn.
+   *
+   * Removed rather than hidden: a form that is merely not linked is a form that still posts.
+   */
+  const [mode, setMode] = useState("in");     // "in" | "forgot"
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   const [sent, setSent] = useState(false);
@@ -2172,7 +2276,6 @@ function SignIn() {
     setBusy(true); setErr(null);
     try {
       if (mode === "forgot") { await auth.sendReset(email); setSent(true); }
-      else if (mode === "up") { await auth.signUp(email, password, { firstName, lastName, whatsapp }); setSent("up"); }
       /*
        * BOTH DOORS, open at once.
        *
@@ -2205,9 +2308,7 @@ function SignIn() {
     <form className="signin-card" onSubmit={(e) => e.preventDefault()}>
       <h2>Check your email</h2>
       <p className="lede">
-        {sent === "up"
-          ? <>We've sent a confirmation link to <b>{email}</b>. Open it and you're in.</>
-          : <>If an account exists for <b>{email}</b>, a reset link is on its way.</>}
+        If an account exists for <b>{email}</b>, a reset link is on its way.
       </p>
       <p className="note">Look in spam if it doesn't arrive within a few minutes.</p>
       <button type="button" className="btn full" onClick={() => { setSent(false); setMode("in"); }}>Back to sign in</button>
@@ -2216,10 +2317,9 @@ function SignIn() {
 
   return (
     <form className="signin-card" onSubmit={submit}>
-      <h2>{mode === "in" ? "Sign in" : mode === "up" ? "Create your account" : "Reset your password"}</h2>
+      <h2>{mode === "in" ? "Sign in" : "Reset your password"}</h2>
       <p className="lede">
         {mode === "in" ? "Your Nexus RAMP account — nothing else needed."
-          : mode === "up" ? "Fourteen days free. No card, and nothing to cancel."
           : "We'll email you a link to set a new password."}
       </p>
 
@@ -2250,33 +2350,9 @@ function SignIn() {
           placeholder={mode === "in" ? "100001 or you@firm.com" : "you@firm.com"}
           value={email} onChange={(e) => setEmail(e.target.value)} />
       </F>
-      {mode === "up" && (
-        <>
-          {/* Two columns: a first and last name are one question, not two, and stacking
-              them makes the form look longer than it is. */}
-          <div className="fg c2">
-            <F label="First name">
-              <input className="in" autoComplete="given-name" required
-                value={firstName} onChange={(e) => setFirstName(e.target.value)} placeholder="Dale" />
-            </F>
-            <F label="Last name">
-              <input className="in" autoComplete="family-name" required
-                value={lastName} onChange={(e) => setLastName(e.target.value)} placeholder="Carver" />
-            </F>
-          </div>
-          {/*
-            * Optional, and it says why it is being asked rather than just "(optional)".
-            * A number given without a reason is a number somebody regrets giving.
-            */}
-          <F label="WhatsApp number" hint="Optional. Only for account updates — never for marketing, and you can remove it any time.">
-            <input className="in" type="tel" autoComplete="tel" inputMode="tel"
-              value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="+44 7700 900000" />
-          </F>
-        </>
-      )}
       {mode !== "forgot" && (
-        <F label={mode === "up" ? "Choose a password" : "Password"} hint={mode === "up" ? "At least 8 characters." : null}>
-          <PasswordField autoComplete={mode === "up" ? "new-password" : "current-password"}
+        <F label="Password">
+          <PasswordField autoComplete="current-password"
             value={password} onChange={(e) => setPassword(e.target.value)} />
         </F>
       )}
@@ -2292,36 +2368,22 @@ function SignIn() {
         </div>
       )}
       <button className="btn full" disabled={busy}>
-        {busy ? "Please wait…" : mode === "in" ? "Sign in" : mode === "up" ? "Create my account" : "Email me a reset link"}
+        {busy ? "Please wait…" : mode === "in" ? "Sign in" : "Email me a reset link"}
       </button>
-      {mode !== "up" && (
-        <button type="button" className="linklike" onClick={() => { setMode(mode === "in" ? "forgot" : "in"); setErr(null); }}>
-          {mode === "in" ? "Forgotten your password?" : "Back to sign in"}
-        </button>
-      )}
+      <button type="button" className="linklike" onClick={() => { setMode(mode === "in" ? "forgot" : "in"); setErr(null); }}>
+        {mode === "in" ? "Forgotten your password?" : "Back to sign in"}
+      </button>
 
       {/*
-        Sign-up is here now, not somewhere else.
-        ---------------------------------------
-        An account used to be something NordStar Pro created for you once you held the
-        product, which is why this screen had no way to make one. Nexus owns its own
-        accounts, so the door is on the door.
-      */}
+        * No way in from here, and that is the point.
+        *
+        * Accounts are issued by the desk. Somebody who has not been given a login has
+        * nothing to type into this form, so the honest thing is to say who to ask rather
+        * than offer a sign-up that would create an account they cannot use anyway.
+        */}
       {mode === "in" && (
         <p className="signin-trial">
-          New to Nexus RAMP?{" "}
-          <button type="button" className="linklike signin-inline" onClick={() => { setMode("up"); setErr(null); }}>
-            Create an account
-          </button>
-          {" "}— then subscribe or redeem a code.
-        </p>
-      )}
-      {mode === "up" && (
-        <p className="signin-trial">
-          Already have one?{" "}
-          <button type="button" className="linklike signin-inline" onClick={() => { setMode("in"); setErr(null); }}>
-            Sign in instead
-          </button>
+          No login yet? Your account manager issues them — ask them for your six-digit ID.
         </p>
       )}
     </form>

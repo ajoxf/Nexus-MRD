@@ -787,3 +787,7 @@ tr.daysub > td { background: var(--panel2); }
 /* The A / B badge on an MT5 spread's legs. The letters are the placing system's own —
    a spread is sent as :A and :B — so the screen uses them rather than inventing names. */
 .legtag { display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 3px; background: var(--navy); color: #fff; font-size: 10px; font-weight: 700; margin-right: 5px; vertical-align: -3px; }
+
+/* The new-client form on the admin Logins tab: labels differ in height, so the inputs
+   line up on their bottom edge rather than their top. Scoped to that panel. */
+.admin-issue .fg.c2 { align-items: end; }
