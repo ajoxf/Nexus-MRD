@@ -24,18 +24,39 @@ export default async function handler(request, response) {
   const userId = typeof body.userId === "string" ? body.userId : "";
   if (!userId) return json(response, 400, { error: "Say which account." });
 
-  const stage = typeof body.stage === "string" && STAGES.includes(body.stage) ? body.stage : "new";
+  /*
+   * ---------------------------------------------------------------------------
+   * AN ABSENT FIELD IS NOT AN EMPTY ONE
+   * ---------------------------------------------------------------------------
+   * This used to write every column from the body on every call, so a caller that sent only
+   * a name silently erased the notes, the phone number and the stage. That was survivable
+   * while the one caller was a form carrying all five fields. It stopped being survivable
+   * the moment a second caller existed — renaming somebody from the Logins tab would have
+   * wiped the desk's notes on them, with no error and nothing to notice.
+   *
+   * So: a key the caller did not send leaves its column alone. A key sent empty clears it,
+   * which is how somebody deletes a phone number on purpose.
+   */
+  const { data: existing } = await db
+    .from("customers").select("full_name, firm, phone, stage, notes").eq("user_id", userId).maybeSingle();
+
+  const sent = (k) => Object.prototype.hasOwnProperty.call(body, k);
+  const keep = (k, bodyKey, max, current) => (sent(bodyKey) ? trim(body[bodyKey], max) : (current ?? null));
+
+  const stage = sent("stage")
+    ? (typeof body.stage === "string" && STAGES.includes(body.stage) ? body.stage : "new")
+    : (existing?.stage ?? "new");
 
   const { error } = await db.from("customers").upsert(
     {
       user_id: userId,
-      full_name: trim(body.fullName, 120),
-      firm: trim(body.firm, 120),
-      phone: trim(body.phone, 40),
+      full_name: keep("full_name", "fullName", 120, existing?.full_name),
+      firm: keep("firm", "firm", 120, existing?.firm),
+      phone: keep("phone", "phone", 40, existing?.phone),
       stage,
       // Capped rather than unbounded: a text box somebody can paste a novel into is a text
       // box somebody eventually pastes a novel into.
-      notes: trim(body.notes, 4000),
+      notes: keep("notes", "notes", 4000, existing?.notes),
       updated_at: new Date().toISOString(),
     },
     { onConflict: "user_id" },
